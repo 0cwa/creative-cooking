@@ -2,7 +2,7 @@ import {authorityBytes,snapshotId,verifyAuthority} from '../authority/chain.mjs'
 import {domain,removedDevice,validParent} from '../authority/validator.mjs';
 import {MAX_AUTHORITY_HISTORY} from '../contracts/pairing.ts';
 import {verifyDraftRotationGrant} from './draft-rotation-grant.mjs';
-import {verifyDocuments} from '../projection/current-document-set.mjs';
+import {verifyDocuments,requirePublicRecipeHistory} from '../projection/current-document-set.mjs';
 
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 const same=(a,b)=>hex(authorityBytes(a))===hex(authorityBytes(b));
@@ -16,13 +16,13 @@ async function parentContext({record,pin,provider}) {
  return {...verified,parent:verified.nodes.get(state.activeHead)};
 }
 
-async function expected(options) {
+async function expected(options,publicOnly=false) {
  const {record,pin,provider,item,grant,manifest,recipientBindings,documents,LoroDoc}=options;
  const context=await parentContext({record,pin,provider});
  if(context.state.events.length>=MAX_AUTHORITY_HISTORY||context.state.selections.length>=MAX_AUTHORITY_HISTORY)throw Error('AUTHORITY_HISTORY_FULL');
  const args={...context,pin,provider,item,grant,manifest,recipientBindings,documents,LoroDoc};
  const checked=await verifyDraftRotationGrant({...args,requireQuorum:true});
- await verifyDocuments(args);
+ if(!publicOnly) await verifyDocuments(args);
  const {parent,state,nodes}=context, subject=item.event.subject;
  if(item.event.authorDeviceId!==options.deviceId || !grant.recipients.includes(options.deviceId) || nodes.has(checked.eventHash)) throw Error('INVALID_SUCCESSOR');
  const child=structuredClone(parent);
@@ -37,9 +37,9 @@ async function expected(options) {
  return {state,parent,child,event,head:checked.eventHash};
 }
 
-export async function verifyDraftRotationSuccessor(options) {
+async function verifySuccessor(options,publicOnly=false) {
  options={...options,...structuredClone({record:options.record,item:options.item,grant:options.grant,manifest:options.manifest,recipientBindings:options.recipientBindings,documents:options.documents,candidate:options.candidate})};
- const {record,pin,provider,candidate}=options, e=await expected(options);
+ const {record,pin,provider,candidate}=options, e=await expected(options,publicOnly);
  const state=structuredClone(e.state), selection=candidate?.state?.selections?.at(-1);
  const body={from:e.parent.head,to:e.head,deviceId:options.deviceId,index:state.selections.length};
  if(!selection || !same(Object.keys(selection).sort(),['deviceId','from','index','signature','to']) ||
@@ -50,6 +50,28 @@ export async function verifyDraftRotationSuccessor(options) {
  const next={scope:record.scope,revision:record.revision+1,acceptedParent:e.head,authorizationSnapshot:await snapshotId(provider,state),authorityState:authorityBytes(state)};
  if(!same(candidate,{state,record:next,child:e.child})) throw Error('INVALID_SUCCESSOR');
  return {state,record:next,child:e.child};
+}
+
+export async function verifyDraftRotationSuccessor(options) {
+ return verifySuccessor(options);
+}
+
+/** Verify a public rotation against independently confirmed historical and selected heads.
+ * This does not install authority, validate content, or grant access to keys. */
+export async function verifyPublicDraftRotationParent({proof,confirmedRootPin,confirmedParentHead,confirmedSelectedHead,provider}) {
+ const p=structuredClone(proof);
+ if(!p || !same(Object.keys(p).sort(),['item','grant','manifest','parentState','recipientBindings','scope','selectedState','version'].sort()) ||
+  p.version!==1 || !p.scope || !same(Object.keys(p.scope).sort(),['id','kind']) || p.scope.kind!=='household' || p.scope.id!==p.parentState?.root?.householdId ||
+  typeof confirmedRootPin!=='string' || typeof confirmedParentHead!=='string' || typeof confirmedSelectedHead!=='string' ||
+  p.parentState.activeHead!==confirmedParentHead || p.selectedState?.activeHead!==confirmedSelectedHead) throw Error('INVALID_PUBLIC_PARENT');
+ // Historical ceremony and recovery evidence can carry recipient ciphertext or private references.
+ if(p.parentState.events?.some(e=>e.ownDevice || e.rotation || e.admission?.ceremonies || e.admission?.existingCeremonies)) throw Error('UNSUPPORTED_PUBLIC_HISTORY');
+ requirePublicRecipeHistory(p.parentState,new Set(p.manifest?.entries?.map(e=>e.recipeId).filter(id=>id!==null)));
+ const record={scope:p.scope,revision:0,acceptedParent:confirmedParentHead,authorizationSnapshot:await snapshotId(provider,p.parentState),authorityState:authorityBytes(p.parentState)};
+ const options={record,pin:confirmedRootPin,provider,item:p.item,grant:p.grant,manifest:p.manifest,recipientBindings:p.recipientBindings,deviceId:p.item?.event?.authorDeviceId};
+ const e=await expected(options,true);
+ const next={scope:p.scope,revision:1,acceptedParent:confirmedSelectedHead,authorizationSnapshot:await snapshotId(provider,p.selectedState),authorityState:authorityBytes(p.selectedState)};
+ return verifySuccessor({...options,candidate:{state:p.selectedState,record:next,child:e.child}},true);
 }
 
 export async function authorDraftRotationSuccessor(options) {

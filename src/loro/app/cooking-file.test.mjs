@@ -421,6 +421,24 @@ test('frozen selected retention holds a shopping copy when its recipe field is e
  assert.deepEqual(successor.child.roster,rotationParent.roster);
  assert.deepEqual(successor.child.devices.filter(d=>!d.active).map(d=>d.deviceId),rotationParent.devices.filter(d=>!d.active||d.deviceId===b.deviceId).map(d=>d.deviceId));
  assert.equal(successor.record.acceptedParent,eventHash);
+ const {verifyPublicDraftRotationParent}=await import('../compromise/draft-rotation-successor.mjs');
+ const publicProof={version:1,scope,parentState:rotationState,selectedState:successor.state,item,grant,manifest:candidate.manifest,recipientBindings};
+ const publicArgs={proof:publicProof,provider:c.provider,confirmedRootPin:a.root.head,confirmedParentHead:rotationParent.head,confirmedSelectedHead:eventHash};
+ const publicRows=a.rows();
+ const verifiedParent=await verifyPublicDraftRotationParent(publicArgs);
+ assert.deepEqual(verifiedParent.child,successor.child);
+ await assert.rejects(()=>verifyPublicDraftRotationParent({...publicArgs,confirmedParentHead:'0'.repeat(64)}));
+ await assert.rejects(()=>verifyPublicDraftRotationParent({...publicArgs,confirmedRootPin:'0'.repeat(64)}));
+ const changedState=structuredClone(publicProof); changedState.selectedState.selections.at(-1).to='0'.repeat(64);
+ await assert.rejects(()=>verifyPublicDraftRotationParent({...publicArgs,proof:changedState}));
+ const forgedSelection=structuredClone(publicProof); forgedSelection.selectedState.selections.at(-1).signature='0'.repeat(128);
+ await assert.rejects(()=>verifyPublicDraftRotationParent({...publicArgs,proof:forgedSelection}));
+ const forgedGrant=structuredClone(publicProof); forgedGrant.grant.signatures[0].signature='0'.repeat(128);
+ await assert.rejects(()=>verifyPublicDraftRotationParent({...publicArgs,proof:forgedGrant}));
+ const rotationPublicText=JSON.stringify(publicProof);
+ for(const secret of ['Beans','Carrot',binding.draftId,binding.reportHash]) assert.equal(rotationPublicText.includes(secret),false);
+ assert.deepEqual(a.rows(),publicRows);
+
  await assert.rejects(()=>verifyDraftRotationSuccessor({...successorOptions,candidate:{...successor,child:{...successor.child,roster:[]}}}),/INVALID_SUCCESSOR/);
 
  const {sealDraftRotationFile,withOpenedDraftRotationFile}=await import('../pairing/draft-rotation-file.mjs');
