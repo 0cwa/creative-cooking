@@ -1175,7 +1175,8 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       for(const d of saved.documents){
         const stored=await tx.get(key('document',scope,d.documentId));
         if(await tx.get(key('document-owner',scope,d.documentId))!==saved.next.acceptedParent||
-          !stored||stored.revision!==0||!(stored.bytes instanceof Uint8Array)||!sameBytes(stored.bytes,d.bytes)||
+          !stored||!revision(stored.revision)||!(stored.bytes instanceof Uint8Array)||
+          (kind!=='draft-rotation'&&stored.revision!==0)||(stored.revision===0&&!sameBytes(stored.bytes,d.bytes))||
           !sameRecord(await tx.get(key('local-master-catalog')),d.localKey.catalog)||
           !sameRecord(await findLocalKey(tx,d.localKey.record.operationId,d.localKey.record.identity),d.localKey.record))return corrupt();
       }
@@ -1200,7 +1201,8 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       for(const d of saved.documents){
         const stored=await tx.get(key('document',scope,d.documentId));
         if(await tx.get(key('document-owner',scope,d.documentId))!==saved.next.acceptedParent||
-          !stored||stored.revision!==0||!sameBytes(stored.bytes,d.bytes)||
+          !stored||!revision(stored.revision)||!(stored.bytes instanceof Uint8Array)||
+          (kind!=='draft-rotation'&&stored.revision!==0)||(stored.revision===0&&!sameBytes(stored.bytes,d.bytes))||
           !sameRecord(await tx.get(key('local-master-catalog')),d.localKey.catalog)||
           !sameRecord(await findLocalKey(tx,d.localKey.record.operationId,d.localKey.record.identity),d.localKey.record))return corrupt();
       }
@@ -1633,6 +1635,8 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       const entry = id && await tx.get(key('recipe-catalog',scope,head,id));
       if (entry && entry.documentId !== command.documentId) conflict();
     }
+    const rotated = await this.draftRotationSeed(tx,scope,command.documentId);
+    if(rotated?.identities.some(identity=>identity.commandId===command.commandId||identity.effectId===command.effectId))conflict();
     for(const branch of await this.projectionLineage(tx,scope,command.documentId)){
       if(await tx.get(key('projection-seed-command',scope,branch.documentId,command.commandId))!==undefined||
         await tx.get(key('projection-seed-effect',scope,branch.documentId,command.effectId))!==undefined) conflict();
@@ -1995,7 +1999,10 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
         for(const branch of await this.projectionLineage(tx,scopeId,command.documentId)){
           if(await tx.get(key('projection-seed-effect',scopeId,branch.documentId,dep))!==undefined){found=true;break;}
         }
-        if(!found)conflict();
+        if(!found){
+          const rotated=await this.draftRotationSeed(tx,scopeId,command.documentId);
+          if(!rotated?.identities.some(identity=>identity.effectId===dep))conflict();
+        }
       }
       prior.add(command.effectId);
     }
@@ -2079,7 +2086,37 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       return {ok:true as const,value};
     });}catch(error){return fail(mapError(error));}
   }
+  /** Cooking commits recheck dependencies against the same immutable publisher
+   * proof that the runtime authenticated before preparing the command. */
+  private async draftRotationSeed(tx:Tx,scope:string,documentId:string) {
+    const head=await tx.get(key('document-owner',scope,documentId));
+    if(!head)return null;
+    const catalog=await tx.get(key('projection-document-set',scope,head));
+    if(!catalog)return null;
+    const {operationId}=catalog;
+    const publication:AdultRemovalPublication|undefined=await tx.get(key('draft-rotation-publication',scope,operationId));
+    const recipient:AdultRemovalRecipient|undefined=await tx.get(key('draft-rotation-recipient',scope,operationId));
+    if(!publication&&!recipient)return null;
+    const saved=publication??recipient!;
+    if(!sameRecord(catalog,adultRemovalCatalog(saved))||saved.next.acceptedParent!==head)return corrupt();
+    const index=saved.documents.findIndex(document=>document.documentId===documentId);
+    let document:any;
+    try {
+      const proof=publication?.proof??recipient!.publisherProof;
+      const [,purpose,data]=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(proof));
+      if(purpose!=='draft-rotation-publication-v1')return corrupt();
+      document=data.body.documents[index];
+    } catch {return corrupt();}
+    if(document?.documentId!==documentId||
+      !denseArray(document.seed?.identities,identity=>validId(identity?.commandId)&&validId(identity?.effectId))||
+      !(document.policyBundle===null||denseArray(document.policyBundle?.entries,
+        entry=>validId(entry?.effectId)&&denseArray(entry?.policyHashes,validId))))return corrupt();
+    return {identities:document.seed.identities as {commandId:string;effectId:string}[],
+      entries:(document.policyBundle?.entries??[]) as {effectId:string;policyHashes:string[]}[]};
+  }
   private async disclosureDependency(tx:Tx,scope:string,documentId:string,effectId:string,visiting=new Set<string>()):Promise<{policyHashes:string[],incomplete:boolean}>{
+    const rotated=await this.draftRotationSeed(tx,scope,documentId),entry=rotated?.entries.find(row=>row.effectId===effectId);
+    if(entry)return {policyHashes:entry.policyHashes,incomplete:true};
     if(visiting.has(effectId)||visiting.size>=256)corrupt();visiting.add(effectId);const copied=await this.ownDeviceSource(tx,scope,documentId,effectId);if(copied)return copied;const source=await this.validatedDisclosureSource(tx,scope,effectId);if(source){
       if(source.documentId!==documentId&&!(await this.projectionLineage(tx,scope,documentId)).some(branch=>branch.documentId===source.documentId))return conflict();
       return {policyHashes:source.policyHashes,incomplete:source.incomplete===true};

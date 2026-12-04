@@ -58,6 +58,7 @@ export class OfflineRuntime {
     if(this.authority?.installedSet&&
       (!replay&&(command.kind==='recipe-create')!==!!this.recipeCreation))throw Error('UNSUPPORTED_VERSION');
     if (this.#recipeId !== null && commandRecipeId(command) !== this.#recipeId) throw Error('INVALID_RECIPE_DOCUMENT');
+    if(this.authority?.draftRotation&&command.kind==='recipe-create')throw Error('UNSUPPORTED_VERSION');
   }
   get #rotation() { return this.authority?.adultRemoval??this.authority?.draftRotation; }
   async authorization() {
@@ -124,7 +125,9 @@ export class OfflineRuntime {
     const {expectedAuthority,pairedSeed,sourceClaims}=await this.authorization();
     const stored=required(await this.storage.reopenBranchDocument(expectedAuthority,this.scope.documentId));
     if(this.#rotation){
-      if(!stored || stored.revision!==0 || !pairedSeed || !same(stored.bytes,pairedSeed.snapshot))throw Error('INVALID_SOURCE');
+      if(!stored||!pairedSeed||
+        ((!this.authority.draftRotation||stored.revision===0)&&
+          (stored.revision!==0||!same(stored.bytes,pairedSeed.snapshot))))throw Error('INVALID_SOURCE');
     }
     if(sourceClaims){
       const claim=sourceClaims.find(row=>row.documentId===this.scope.documentId);
@@ -146,15 +149,18 @@ export class OfflineRuntime {
     return {doc,revision:stored?.revision ?? null,storedBytes:stored?.bytes ?? null};
   }
   async read() { const {doc}=await this.document(); return {recipe:doc.getMap('recipe').toJSON(), purchases:doc.getMap('purchases').toJSON()}; }
-  async prepare(input,verifyRecipeSource=undefined) { return this.#prepareOnDocument(input,null,verifyRecipeSource); }
+  async prepare(input,verifyRecipeSource=undefined,{withDisclosurePolicy=false}={}) {
+    return this.#prepareOnDocument(input,null,verifyRecipeSource,false,withDisclosurePolicy);
+  }
   async prepareActivatedRecipeField(input,token,service) {
     if(!this.authority?.activatedPolicy || this.recipeId===null || input?.command?.kind!=='recipe-field')throw Error('INVALID_AUTHORITY');
     const {verifiedActivatedPolicyEdit}=await import('../app/activated-policy-source.mjs');
     await verifiedActivatedPolicyEdit(token,this,service);
     return this.#prepareOnDocument(input,null,undefined,true);
   }
-  async #prepareOnDocument({operationId, command, deviceSequence}, staged, verifyRecipeSource, activatedEdit=false) {
-    if(this.#rotation || this.authority?.returnedPolicy || (this.authority?.activatedPolicy&&!activatedEdit))throw Error('SOURCE_PROVENANCE_REQUIRED');
+  async #prepareOnDocument({operationId, command, deviceSequence}, staged, verifyRecipeSource, activatedEdit=false, withDisclosurePolicy=false) {
+    if(this.authority?.adultRemoval || this.authority?.draftRotation&&!withDisclosurePolicy ||
+      this.authority?.returnedPolicy || (this.authority?.activatedPolicy&&!activatedEdit))throw Error('SOURCE_PROVENANCE_REQUIRED');
     command=structuredClone(command);
     command=checkCommand(command);
     this.assertRecipeCommand(command);
@@ -186,8 +192,9 @@ export class OfflineRuntime {
     return {recipeSourceReceipt:linked?.receipt,commit:{scopeId:this.scope.scopeId,operationId,expectedAuthority,documents:[{documentId:this.scope.documentId,bytes:snapshot,expectedRevision:revision}],commands:[{version:1,commandId:command.commandId,effectId:command.effectId,documentId:this.scope.documentId,kind:command.kind,payload:commandBytes(command),dependencyEffectIds:command.dependencyEffectIds}],outbound:[{object,branchHead:this.scope.branchHead,epochId:this.scope.epochId}]}};
   }
   /** Atomically commit ordered commands against one authority-bound document. */
-  async executeBatch({operationId,items},verifyRecipeSource=undefined) {
-    if(this.authority?.activatedPolicy||this.authority?.returnedPolicy||this.#rotation)throw Error('SOURCE_PROVENANCE_REQUIRED');
+  async executeBatch({operationId,items},verifyRecipeSource=undefined,{withDisclosurePolicy=false}={}) {
+    if(this.authority?.activatedPolicy||this.authority?.returnedPolicy||this.authority?.adultRemoval||
+      this.authority?.draftRotation&&!withDisclosurePolicy)throw Error('SOURCE_PROVENANCE_REQUIRED');
     if(typeof operationId!=='string'||!operationId||!Array.isArray(items)||!items.length) throw Error('MALFORMED');
     items=structuredClone(items);
     await this.authorize();
@@ -205,7 +212,7 @@ export class OfflineRuntime {
     let staged=await this.document();const initialRevision=staged.revision,commands=[],outbound=[],recipeSourceReceipts=[];let expectedAuthority;
     for(const item of items) {
       if(['chef-accept','chef-effect'].includes(item.command?.kind))throw Error('GROUP_REQUIRED');
-      const prepared=await this.#prepareOnDocument({...item,operationId},staged,verifyRecipeSource);
+      const prepared=await this.#prepareOnDocument({...item,operationId},staged,verifyRecipeSource,false,withDisclosurePolicy);
       if(prepared.previous)throw Error('CONFLICT');
       if(expectedAuthority && !same(expectedAuthority,prepared.commit.expectedAuthority))throw Error('CONFLICT');
       if(prepared.recipeSourceReceipt)recipeSourceReceipts.push(prepared.recipeSourceReceipt);

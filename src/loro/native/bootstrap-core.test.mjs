@@ -1360,7 +1360,7 @@ async function joinedRotationScenario(draftRotation){
   recipient.close();recipient=undefined;
   const counter=new DatabaseSync(counterPath),prior=counter.prepare('SELECT value FROM loro_sequence_counters WHERE scope=?').get(scope.id).value;counter.close();
   recipient=await openRecipient(false);
-  assert.equal(recipient.readOnly,true);
+  assert.equal(recipient.readOnly,!draftRotation);
   if(!draftRotation){
    assert.equal(recipient.adultRemovalAccess,'sponsor');
    assert.equal((await recipient.householdPairing.adultRemoval.status()).role,'sponsor');
@@ -1370,7 +1370,13 @@ async function joinedRotationScenario(draftRotation){
   assert.ok(await recipient.sequences.reserve(recipient.personal.scope.scopeId,'rotation-personal-counter')>0);
   assert.deepEqual(await recipient.householdContent.readCooking(),before);
   assert.equal((await recipient.householdContent.readRecipe('joined-soup')).doc.getMap('recipe:joined-soup').get('title'),'Joined soup');
-  assert.throws(()=>recipient.householdContent.execute('no',[]),/READ_ONLY_WORKSPACE/);
+  if(draftRotation){
+   assert.equal(recipient.draftRotationAccess,'sponsor');
+   assert.equal((await recipient.householdPairing.draftRotation.status()).head,recipient.household.scope.branchHead);
+   assert.deepEqual(await recipient.cookingFiles.list(),[]);
+  }else{
+   assert.throws(()=>recipient.householdContent.execute('no',[]),/READ_ONLY_WORKSPACE/);
+  }
   recipient.close();recipient=undefined;
   assert.deepEqual(enrollmentRows(),savedEnrollment);
   const counterCheck=openDatabase(houseCounterName(recipientName,scope,author.deviceId));
@@ -1381,6 +1387,24 @@ async function joinedRotationScenario(draftRotation){
   } finally {counterCheck.close();}
   const {openSQLiteTransaction}=await import('../storage/sqlite.ts');
   if(draftRotation){
+   recipient=await openRecipient(false);
+   const selectedScope=recipient.household.scope;
+   await addPantry(recipient,'post-rotation-thyme');
+   const {objectId}= (await recipient.cookingFiles.list())[0];
+   const wire=await recipient.cookingFiles.download(objectId);
+   const {header}=JSON.parse(new TextDecoder().decode(wire));
+   assert.equal(header.deviceSequence,prior+2);
+   assert.equal(header.documentId,selectedScope.documentId);
+   assert.equal(header.documentGeneration,parentNode.generation+1);
+   assert.equal(header.epochId,selectedScope.epochId);
+   assert.equal(header.branchHead,selectedScope.branchHead);
+   recipient.close();recipient=undefined;
+   recipient=await openRecipient(false);
+   assert.equal(recipient.readOnly,false);
+   assert.deepEqual(recipient.household.scope,selectedScope);
+   assert.equal((await recipient.householdContent.readCooking()).pantry.some(row=>row.id==='post-rotation-thyme'),true);
+   assert.deepEqual(await recipient.cookingFiles.download(objectId),wire);
+   recipient.close();recipient=undefined;
    const databasePath=join(dir,`${recipientName}.sqlite`);
    const receiptKey=JSON.stringify(['draft-rotation-publication',scope.id,'joined-draft-rotation']);
    const db=new DatabaseSync(databasePath);
@@ -1420,7 +1444,7 @@ async function joinedRotationScenario(draftRotation){
  } finally {organizer?.close();recipient?.close();removeWorkspace(organizerName);removeWorkspace(recipientName);}
 }
 test('joined adult removal reopens with its original pin and existing counter', {timeout:120_000}, ()=>joinedRotationScenario(false));
-test('joined draft rotation reopens with its original v5 pin and existing counter', {timeout:240_000}, ()=>joinedRotationScenario(true));
+test('joined draft rotation reopens writable with its original v5 pin and existing counter', {timeout:240_000}, ()=>joinedRotationScenario(true));
 
 test('joined legacy admission reopens activated policy with its existing counter', {timeout:120_000}, async()=>{
  const organizerName='native-activated-joined-sponsor', recipientName='native-activated-joined-recipient';

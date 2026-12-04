@@ -9,8 +9,8 @@ import {hex,verifySignature} from './revocation.mjs';
 const same=(a,b)=>hex(authorityBytes(a))===hex(authorityBytes(b));
 const read=r=>{if(!r.ok)throw Error('INVALID_RECEIPT');return r.value};
 
-/** Reverify the retained recipient receipt and its exact current rows, without writes. */
-export async function verifyRetainedDraftRotationRecipient({storage,scope,operationId,pin,provider,sodium,LoroDoc,keys,wrappingSecret,recipientDeviceId,recipientAdultId,release,localSelection,confirmedHead,confirmedGrantHash,expectedRevision}) {
+/** Reverify the recipient's retained seed, keys and selected authority without writes. */
+export async function verifyRetainedDraftRotationRecipient({storage,scope,operationId,pin,provider,sodium,LoroDoc,keys,wrappingSecret,recipientDeviceId,recipientAdultId,release,localSelection,confirmedHead,confirmedGrantHash,expectedRevision,includeProvenance=false}) {
  ({scope,release}=structuredClone({scope,release}));
  const saved=read(await storage.readDraftRotationRecipient(scope.id,operationId));
  if(!saved)return null;
@@ -38,7 +38,7 @@ export async function verifyRetainedDraftRotationRecipient({storage,scope,operat
    const slot=await draftRotationKeySlot(provider,scope,proposal.manifest,recipientDeviceId,documentId);
    if(!same({recipeId,sourceDocumentId,sourceRevision,documentId},{recipeId:d.recipeId,sourceDocumentId:d.sourceDocumentId,sourceRevision:d.sourceRevision,documentId:d.documentId}) || !same(doc.seed.snapshot,d.bytes) || !same(slot,{operationId:d.localKey.record.operationId,identity:d.localKey.record.identity}))throw Error('INVALID_RECEIPT');
    await keys.use(slot.operationId,slot.identity,key=>{if(!sodium.memcmp(key,opened.keys[i]))throw Error('INVALID_KEY')});
-   members.push({recipeId,documentId,seed:doc.seed,keySlot:slot});
+   members.push({recipeId,documentId,seed:doc.seed,keySlot:slot,...(includeProvenance?{policyBundle:doc.policyBundle}:{})});
    targets.push(await recipientTargetV2({provider,sodium,entry,slot,doc,key:opened.keys[i],wrapped:d.localKey.record.wrapped},'draft-rotation'));
   }
   const expectedBody=await recipientBodyV2({provider,sodium,scope,pin,operationId,recipientDeviceId,eventHash:confirmedHead,grantHash:confirmedGrantHash,
@@ -46,7 +46,7 @@ export async function verifyRetainedDraftRotationRecipient({storage,scope,operat
   if(!same(body,expectedBody))throw Error('INVALID_RECEIPT');
   const now=read(await storage.readPairingAuthority(scope));
   if(!same(now,saved.next))throw Error('STALE_AUTHORITY');
-  return structuredClone({record:saved.next,child:opened.child,members});
+  return structuredClone({record:saved.next,child:opened.child,members,...(includeProvenance?{predecessorState:local.state}:{})});
  });
 }
 

@@ -6,10 +6,11 @@ import {openSelectedRecipeCatalog,openShoppingRecipeCatalog,projectSelectedRecip
 
 /** Use the platform's shared workspace operation boundary for reads and saves. */
 export function bindHouseholdContent({runtime,withCurrent=use=>use(),sequences,disclosure,originalRecipeDocuments=false,shoppingRecipeCopies=false}) {
- const readOnly=()=>{const a=runtime.authority;return !!(a?.activatedPolicy||a?.returnedPolicy||a?.adultRemoval||a?.draftRotation);};
+ const readOnly=()=>{const a=runtime.authority;return !!(a?.activatedPolicy||a?.returnedPolicy||a?.adultRemoval);};
+ const fixedDocumentSet=()=>readOnly()||!!runtime.authority?.draftRotation;
  async function recipeRuntime(recipeId){
   if(recipeId===undefined)return runtime;
-  if(runtime.authority?.installedSet || readOnly()){
+  if(runtime.authority?.installedSet || fixedDocumentSet()){
    const {members}=await runtime.authorization();
    if(members.some(member=>member.recipeId===recipeId))return runtime.forRecipe(recipeId);
    if(readOnly())throw Error('INVALID_RECIPE_DOCUMENT');
@@ -25,6 +26,7 @@ export function bindHouseholdContent({runtime,withCurrent=use=>use(),sequences,d
   return runtime;
  }
  return {
+  canCreateRecipe:!fixedDocumentSet(),
   readCooking:()=>withCurrent(async()=>{
    if(originalRecipeDocuments&&!readOnly()){
     const selected=await openSelectedRecipeCatalog(runtime);
@@ -33,7 +35,7 @@ export function bindHouseholdContent({runtime,withCurrent=use=>use(),sequences,d
    }
    const {doc}=await runtime.document();
    const cooking=projectLocalCooking(doc);
-   if(!runtime.authority?.installedSet && !readOnly())return {...cooking,separateRecipeIds:[]};
+   if(!runtime.authority?.installedSet && !fixedDocumentSet())return {...cooking,separateRecipeIds:[]};
    const {members}=await runtime.authorization();
    const separateRecipeIds=[];
    for(const {recipeId} of members){
@@ -97,7 +99,7 @@ export function bindHouseholdContent({runtime,withCurrent=use=>use(),sequences,d
    }
   })}:{}),
   createRecipe:(actionId,recipe,beforeNewCommit=/** @type {(() => void)|undefined} */(undefined))=>{
-   if(readOnly())throw Error('READ_ONLY_WORKSPACE');
+   if(fixedDocumentSet())throw Error('READ_ONLY_WORKSPACE');
    const after=structuredClone(recipe);
    return withCurrent(async()=>{
     // The engine checks the stored document and root revision at publication.

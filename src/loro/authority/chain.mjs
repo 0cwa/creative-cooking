@@ -396,10 +396,10 @@ export async function resolveAdultRemovalRuntimeAuthority(options) {
  return resolveRotationRuntimeAuthority(options,resolveAdultRemovalReceipt);
 }
 
-/** Explicit read-only authority from a fully verified retained draft-rotation receipt. */
+/** Resolve the selected generation from a fully verified retained draft-rotation receipt. */
 export async function resolveDraftRotationRuntimeAuthority(options) {
  const {resolveDraftRotationReceipt}=await import('../compromise/resolve-draft-rotation.mjs');
- return resolveRotationRuntimeAuthority(options,resolveDraftRotationReceipt);
+ return resolveRotationRuntimeAuthority(options,input=>resolveDraftRotationReceipt({...input,includeProvenance:true}));
 }
 
 async function resolveRotationRuntimeAuthority({storage,scope,pin,provider,authorDevice,operationId,role,sodium,LoroDoc,keys,withWrapping},resolveReceipt) {
@@ -420,7 +420,7 @@ async function resolveRotationRuntimeAuthority({storage,scope,pin,provider,autho
  if(!selection || selection.index!==state.selections.length-1 || selection.to!==state.activeHead || state.activeHead!==record.acceptedParent || child.head!==state.activeHead || !members.length || members[0].recipeId!==null || members[0].documentId!==child.runtime.documentId || members.some(m=>m.keySlot.identity.deviceId!==authorDevice || !same(m.keySlot.identity.scope,scope)) || !same(record,await read(storage,scope)))throw Error('INVALID_AUTHORITY');
  const resolved=runtimeAuthority(scope,record,state,child,authorDevice);
  if(!same(record,await read(storage,scope)))throw Error('STALE_AUTHORITY');
- return {...resolved,members};
+ return {...resolved,members,...(opened.predecessorState?{predecessorState:opened.predecessorState,child,state}:{})};
 }
 
 /** Explicitly resolve one authenticated return to an ordinary original source. */
