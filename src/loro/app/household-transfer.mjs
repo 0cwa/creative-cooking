@@ -3,6 +3,11 @@ import {publishHouseholdAdmission,readAuthority,resolveRuntimeAuthority} from '.
 import {selectedSourceHash} from '../projection/selected-sources.mjs';
 import {publishHouseholdDocumentSet} from '../pairing/household-document-set.mjs';
 import {matchesInvitationSignaling} from './household-ceremony.mjs';
+import {decodeDraftRotationRelease} from '../pairing/draft-rotation-wire.mjs';
+import {installDraftRotationRelease} from '../compromise/install-draft-rotation.mjs';
+import {resolveDraftRotationRuntimeAuthority} from '../authority/chain.mjs';
+import {discoverSelectedRecipeRecovery} from './adult-removal-discovery.mjs';
+import {same} from '../compromise/revocation.mjs';
 import {domain} from '../authority/validator.mjs';
 import {sealHouseholdFile,installHouseholdFile} from '../pairing/household-file.mjs';
 import {durableSession} from '../pairing/durable-session.mjs';
@@ -17,7 +22,7 @@ function existingDeviceIds(sodium,scope,deviceId,eventHash){
  return {operationId:`receive-generation-${tag}`,keyOperationId:`household-data-generation-${tag}`};
 }
 /** Trusted app dependencies are closed over; no identity key leaves withSecrets. */
-export function householdTransfer({name,sodium,storage,master,provider,sessionStore,scope,pin,deviceId,runtime,service,keys,withSecrets,LoroDoc,prepareJoinedSequences,finalizeJoinedSequences}){
+export function householdTransfer({name,sodium,storage,master,provider,sessionStore,scope,pin,deviceId,runtime,service,keys,withSecrets,LoroDoc,localKeys,adultId,prepareJoinedSequences,finalizeJoinedSequences}){
  const ownScope=structuredClone(scope);
  async function completedOrganizerProof(proof,secret){
   const {transcript,guard,oob,context,messages}=proof;
@@ -125,20 +130,34 @@ export function householdTransfer({name,sodium,storage,master,provider,sessionSt
   }
   return {replayed:result.replayed,acceptedHead:result.acceptedHead,generation:result.generation};
  }
- async function readRecoveryParent(confirmed){
+ async function readRecoveryParent(confirmed,recipeOperationId){
   const {operationId}=householdReceiverIds(sodium,confirmed.scope,deviceId);
   const prior=await storage.householdRecipient.find(confirmed.scope.id,operationId);
   if(!prior.ok)throw Error(prior.error);
-  const input=prior.value?{readPairingAuthority:async()=>({ok:true,value:prior.value.expectedAuthority})}:storage;
-  const verified=await verifyPublicParent(input,confirmed.scope,confirmed.pin,provider);
+  const recipe=recipeOperationId?await storage.readDraftRotationRecipient(confirmed.scope.id,recipeOperationId):null;
+  if(recipe&&!recipe.ok)throw Error(recipe.error.code);
+  const retained=recipe?.value?.expected??prior.value?.expectedAuthority;
+  const input=retained?{readPairingAuthority:async()=>({ok:true,value:retained})}:storage;
+  const verified=await verifyPublicParent(input,confirmed.scope,confirmed.pin,provider,{publicRotation:true});
   if(verified.state.activeHead!==confirmed.head)throw Error('STALE_AUTHORITY');
-  return {...verified,parent:verified.nodes.get(confirmed.head),installed:!!prior.value};
+  return {...verified,parent:verified.nodes.get(confirmed.head),installed:!!retained};
  }
  async function installedRecovery(confirmed){
   const {operationId}=householdReceiverIds(sodium,confirmed.scope,deviceId);
   const receipt=await storage.householdRecipient.find(confirmed.scope.id,operationId);
   if(!receipt.ok)throw Error(receipt.error);
-  if(!receipt.value||receipt.value.expectedAuthority.acceptedParent!==confirmed.head)return null;
+  if(!receipt.value){
+   const current=await storage.readPairingAuthority(confirmed.scope);
+   if(!current.ok)throw Error(current.error.code);
+   const candidate=await discoverSelectedRecipeRecovery(current.value,provider);
+   if(candidate?.recoveredDeviceId!==deviceId)return null;
+   const receipt=await storage.readDraftRotationRecipient(confirmed.scope.id,candidate.operationId);
+   if(!receipt.ok||receipt.value?.expected.acceptedParent!==confirmed.head)throw Error('INVALID_RECEIPT');
+   const resolved=await resolveDraftRotationRuntimeAuthority({storage,scope:confirmed.scope,pin:confirmed.pin,provider,authorDevice:deviceId,
+    operationId:candidate.operationId,role:'recipient',sodium,LoroDoc,keys:localKeys,withWrapping:use=>withSecrets(({wrappingSecret})=>use(wrappingSecret))});
+   return {scope:confirmed.scope,acceptedHead:resolved.scope.branchHead,adultId:resolved.adultId};
+  }
+  if(receipt.value.expectedAuthority.acceptedParent!==confirmed.head)return null;
   const {scope,adultId}=await resolveRuntimeAuthority(storage,confirmed.scope,confirmed.pin,provider,deviceId);
   return {scope:confirmed.scope,acceptedHead:scope.branchHead,adultId};
  }
@@ -160,7 +179,31 @@ export function householdTransfer({name,sodium,storage,master,provider,sessionSt
   if(fresh){const opened=await finalizeJoinedSequences(joined);opened.sequences.close();}
   return {...result,scope:sc};
  }
- return {publish,seal,publishedFiles,install,installExisting,installRecovery,installedRecovery,readRecoveryParent,completedProof(input){
+ async function installRecipeRecovery({scope:sc,proposal,bytes,fresh,adultId:recoveringAdultId,sourceRevision,parentSnapshot,eventHash,grantHash,recoveryRequest,recoveryRegistration}){
+  const confirmed=fresh?(await keys.list()).find(value=>same(value.scope,sc)):{pin,scope:ownScope};
+  if(!confirmed||!same(confirmed.scope,sc)||fresh&&confirmed.head!==proposal.item.event.parentHead)throw Error('CONFIRMATION_REQUIRED');
+  const release=decodeDraftRotationRelease(checkedBytes(bytes));
+  if(!same(release.proposal,proposal))throw Error('INVALID_PROOF');
+  const raw=await storage.readPairingAuthority(sc);
+  if(!raw.ok||!raw.value)throw Error('STALE_AUTHORITY');
+  const {operationId}=householdReceiverIds(sodium,sc,deviceId);
+  const joined={name,storage,scope:sc,pin:confirmed.pin,confirmedParent:confirmed.head,provider,deviceId,operationId};
+  const recoveryOperationId=proposal.item.event.proposalId;
+  const prior=await storage.readDraftRotationRecipient(sc.id,recoveryOperationId);
+  if(!prior.ok)throw Error(prior.error.code);
+  const expected=prior.value?.expected??raw.value;
+  if(fresh&&(sourceRevision!==expected.revision||parentSnapshot!==expected.authorizationSnapshot))throw Error('STALE_AUTHORITY');
+  const opened=await withSecrets(({signingSecret,wrappingSecret})=>installDraftRotationRelease({
+   storage,scope:sc,pin:confirmed.pin,provider,sodium,LoroDoc,keys:localKeys,release,
+   recipientDeviceId:deviceId,recipientAdultId:fresh?recoveringAdultId:adultId,wrappingSecret,
+   signSelection:body=>sodium.crypto_sign_detached(body,signingSecret),
+   confirmedHead:eventHash,confirmedGrantHash:grantHash,expectedRevision:expected.revision,expectedSnapshot:parentSnapshot,recoveryRequest,recoveryRegistration,
+   prepareEnrollment:fresh?()=>prepareJoinedSequences(joined):undefined
+  }));
+  if(fresh){const finalized=await finalizeJoinedSequences(joined);finalized.sequences.close();}
+  return {acceptedHead:opened.head,scope:sc,replayed:!!prior.value};
+ }
+ return {publish,seal,publishedFiles,install,installExisting,installRecovery,installRecipeRecovery,installedRecovery,readRecoveryParent,completedProof(input){
   const proof=structuredClone(input);
   return withSecrets(secret=>completedOrganizerProof(proof,secret));
  }};

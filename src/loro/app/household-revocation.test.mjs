@@ -36,7 +36,7 @@ import {digest,verifySignature} from '../compromise/revocation.mjs';
 import {publishAdultRemovalDocumentSet} from '../compromise/publish-adult-removal-set.mjs';
 import {projectCooking} from '../domain/app-projection.mjs';
 import {localProvider} from './local-provider.mjs';
-import {commitCookingBatchWithPolicy} from '../disclosure/cooking.mjs';
+import {commitCookingBatchWithPolicy,importCookingWithPolicy} from '../disclosure/cooking.mjs';
 import {disclosureService} from '../disclosure/service.mjs';
 import {prepareAdultRemovalDocumentSet,verifyAdultRemovalDocumentSet} from '../projection/current-document-set.mjs';
 import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
@@ -121,13 +121,23 @@ async function withRotationFixture({owners,policy,guest},run){
    },{signing:{...signing,publicKey:signingKey},content:(epoch,use)=>keys().useIdentity(keyIdentity(deviceId,epoch),use)});
    const withSecrets=use=>keys().use(signing.operationId,signing.identity,signingSecret=>
     keys().use(wrapping.operationId,wrapping.identity,wrappingSecret=>use({signingSecret,wrappingSecret})));
-   participant.readmission=(pin,{confirmed,credential,generation=1}={})=>{
+   participant.master=master;
+   participant.signing=signing;
+   participant.withWrapping=use=>withSecrets(({wrappingSecret})=>use(wrappingSecret));
+   participant.readmission=(pin,{confirmed,credential,generation=1,recoveryImport,personalScopeId,personalPin}={})=>{
     const {provider,runtime,service:rotation={}}=participant;
     const pins={list:async()=>confirmed?[confirmed]:[]};
-    const transfer=householdTransfer({storage,scope,pin,provider,deviceId,master,sodium,LoroDoc,withSecrets,keys:pins,
+    const transfer=householdTransfer({storage,scope,pin,provider,deviceId,master,sodium,LoroDoc,withSecrets,keys:pins,localKeys:keys(),adultId,
      prepareJoinedSequences:async()=>{},finalizeJoinedSequences:async()=>({sequences:{close(){}}})});
     return householdReadmission({storage,scope,pin,provider,sodium,runtime,rotation,deviceId,signingKey,wrappingPublicKey,withSecrets,
-     run:storage.recoveryTransaction,transfer,pins,recoveryImport:{useContinuity:use=>use({owner:'gamma',generation},credential)}});
+     run:storage.recoveryTransaction,transfer,pins,keys:keys(),LoroDoc,personalScopeId,personalPin,
+     recoveryImport:recoveryImport??{useContinuity:use=>use({owner:'gamma',generation},credential)}});
+   };
+   participant.configureRecovery=async (pin,mounted)=>{
+    const {provider}=participant;
+    const service=householdRevocation({storage,scope,pin,provider,sodium,master,runtime:mounted,deviceId,adultId,
+     signingKey,wrappingPublicKey,store:bind(states),withSecrets,LoroDoc,randomUUID:()=>crypto.randomUUID()});
+    Object.assign(participant,{runtime:mounted,service});
    };
    participant.configure=async pin=>{
     const provider=participant.provider;
@@ -1399,6 +1409,151 @@ test('SQLite registered readmission consumes its challenge atomically, rolls bac
   assert.equal((await freshService().installed())[0].acceptedHead,checked.eventHash);
   for(const original of beforeA.filter(row=>JSON.parse(row.key)[0]==='document')){
    assert.deepEqual(a.rows().find(row=>row.key===original.key),original);
+  }
+ });
+});
+
+test('imported archive readmits a fresh device to the selected recipe set after restart',async()=>{
+ const {initializePersonalAuthority,personalRootPin}=await import('../authority/personal.mjs');
+ const {workspaceRecovery}=await import('./workspace-recovery.mjs');
+ const {workspaceRecoveryImport}=await import('./workspace-recovery-import.mjs');
+ const {joinedHouseholdAuthority}=await import('./joined-household-authority.mjs');
+ const {householdReceiverIds}=await import('./household-transfer.mjs');
+ const {bindHouseholdContent}=await import('./household-content.mjs');
+ await withRotationFixture({owners:{alpha:'alpha',beta:'beta',gamma:'gamma'},
+  policy:{kind:'fixed',fixedCount:2},guest:'fresh'},async([a,b,c,fresh],_root,pin)=>{
+  const originalScope={kind:'household',id:'existing-kitchen'};
+  const originalPolicy={kind:'unanimous',fixedCount:null};
+  const originalRoot={householdId:originalScope.id,head:'',generation:1,epochId:'own-epoch',roster:[fresh.adultId],
+   policy:originalPolicy,policyHash:await policyId(fresh.provider,originalPolicy),
+   devices:[{deviceId:fresh.deviceId,adultId:fresh.adultId,signingKeyRef:fresh.signingKey,active:true}],
+   runtime:{documentId:'own-cooking',authorPeers:{[fresh.deviceId]:'1'},acceptedRecipients:[fresh.deviceId]}};
+  originalRoot.head=await rootPin(fresh.provider,originalRoot);
+  await initializeAuthority(fresh.storage,originalRoot,originalRoot.head,fresh.provider);
+  const ownAuthority=await resolveRuntimeAuthority(fresh.storage,originalScope,originalRoot.head,fresh.provider,fresh.deviceId);
+  const ownKey={version:1,scope:originalScope,deviceId:fresh.deviceId,purpose:'data',epochId:originalRoot.epochId};
+  await fresh.keys().generate('own-kitchen-key',ownKey);
+  const ownProvider=localProvider(sodium,fresh.keys(),{signing:{...fresh.signing,publicKey:fresh.signingKey},
+   content:(_epoch,use)=>fresh.keys().useIdentity(ownKey,use)});
+  const ownRuntime=new OfflineRuntime({storage:fresh.storage,LoroDoc,decodeImportBlobMeta,scope:ownAuthority.scope,
+   codec:candidateCodec(ownProvider),keyRef:originalRoot.epochId,authority:{rootPin:originalRoot.head,provider:ownProvider}});
+  ownRuntime.disclosure=disclosureService({storage:fresh.storage,scope:originalScope,rootPin:originalRoot.head,provider:ownProvider,deviceId:fresh.deviceId});
+  await apply(ownRuntime,1,'pantry-create','own-salt',{itemId:'salt',name:'Own kitchen salt',preference:3,author:fresh.deviceId,at});
+  const originalRows=fresh.rows().filter(({key})=>JSON.parse(key).includes(originalScope.id));
+  const personalScope={kind:'personal',id:'recovery-personal'};
+  const root={version:1,suiteId:'candidate-ed25519-xchacha20-sealedbox-v1',scopeId:personalScope.id,ownerId:c.adultId,
+   signerDeviceId:c.deviceId,devices:[{deviceId:c.deviceId,ownerId:c.adultId,signingKeyRef:c.signingKey,peerId:'1',active:true}],
+   documentId:'private-kitchen',generation:1,epochId:'private-key'};
+  const personalPin=await personalRootPin(c.provider,root);
+  const signature=sodium.to_hex(await c.provider.sign(c.signingKey,domain('personal-root-signature',root)));
+  await initializePersonalAuthority(c.storage,personalScope,personalPin,c.provider,{version:1,root,signature});
+  await c.keys().generate('private-key',{version:1,scope:personalScope,deviceId:c.deviceId,purpose:'data',epochId:root.epochId});
+  const archive=await workspaceRecovery({sodium,keys:c.keys(),run:c.storage.recoveryTransaction,storage:c.storage,
+   master:c.master,masterId:'device-master',scopeId:personalScope.id,deviceId:c.deviceId,pin:personalPin,provider:c.provider}).create();
+  const registration=await c.readmission(pin,{personalScopeId:personalScope.id,personalPin}).registerArchive({...archive,explicit:true});
+  for(const survivor of [a,b])await survivor.readmission(pin).retainRegistration({message:registration,explicit:true});
+
+  await apply(a.runtime,1,'pantry-create','recovery-pantry',{itemId:'salt',name:'Sea salt',preference:3,author:a.deviceId,at});
+  for(const [index,recipeId] of ['broth','soup'].entries()){
+   const runtime=await a.runtime.forRecipe(recipeId);
+   runtime.disclosure=a.runtime.disclosure;
+   await apply(runtime,index+2,'recipe-create',recipeId,{recipe:{id:recipeId,title:recipeId,portions:2,ingredients:[],steps:[],stepIds:[]},author:a.deviceId,at});
+  }
+  await apply(c.runtime,1,'pantry-create','recovery-suspect',{itemId:'retired',name:'Excluded old edit',preference:2,author:c.deviceId,at});
+  const update=(await c.storage.listOutboundObjects(scope.id)).value[0];
+  const staged={itemId:update.objectId,bytes:update.bytes};
+  assert.equal((await a.storage.stageInbox({scopeId:scope.id,source:'recovery-test',cursor:update.objectId,expectedCursor:null,object:{id:staged.itemId,bytes:staged.bytes}})).ok,true);
+  await importCookingWithPolicy({runtime:a.runtime,service:a.runtime.disclosure,item:staged});
+
+  const reports=a.compromise.selected;
+  const {confirmation}=await reports.open();
+  const plan=await reports.prepare(confirmation,c.deviceId);
+  const {reportHash}=await reports.sign(plan,{suspectDevice:c.deviceId,documentId:a.runtime.scope.documentId,objectId:update.objectId});
+  const review=await reports.inspect(confirmation,reportHash);
+  const draft=await reports.saveDraft(confirmation,reportHash,review.operations.filter(op=>op.authorDevice!==c.deviceId).map(op=>op.effectId));
+  const serviceA=a.pairing.draftRotation,serviceB=b.pairing.draftRotation;
+  const proposed=await serviceA.prepare({draftId:draft.draftId,bindings:[await serviceB.binding()],explicit:true});
+  const first=await serviceA.approve(confirm(proposed));
+  const approved=await serviceB.approve({...confirm(first),publisherParent:proposed.publisherParent});
+  const retired=await serviceA.publish({...confirm(approved),draftId:draft.draftId});
+  const file=await serviceA.exportFile({operationId:retired.operationId,recipientDeviceId:b.deviceId});
+  const reviewed=await serviceB.reviewFile({file});
+  await serviceB.install({file,confirmed:reviewed.confirmation,sourceRevision:reviewed.sourceRevision,explicit:true});
+  async function mount(p,opened){
+   const mounted=await openWorkspaceHouseholdRuntime({...opened,storage:p.storage,pin,provider:p.provider,
+    sodium,LoroDoc,decodeImportBlobMeta,keys:p.keys(),signing:{...p.signing,publicKey:p.signingKey}});
+   await p.configureRecovery(pin,mounted);
+   return mounted;
+  }
+  for(const survivor of [a,b]){
+   survivor.close();survivor.open();
+   await mount(survivor,await resolveOriginalHousehold({storage:survivor.storage,scope,pin,provider:survivor.provider,
+    deviceId:survivor.deviceId,sodium,LoroDoc,paired:{keys:survivor.keys(),useWrapping:survivor.withWrapping}}));
+  }
+  const importing=()=>workspaceRecoveryImport({sodium,run:fresh.storage.recoveryTransaction,storage:fresh.storage,
+   master:fresh.master,masterId:'device-master',keys:fresh.keys(),LoroDoc,deviceId:fresh.deviceId,lock:use=>use()});
+  await importing().restore(archive.archive,archive.code);
+  fresh.close();fresh.open();
+  assert.equal((await importing().target()).owner,c.adultId);
+  const sponsor=await a.readmission(pin).exportSponsorParent();
+  const confirmed={scope,pin,head:retired.head};
+  const beforePin=fresh.rows();
+  await assert.rejects(()=>acceptHouseholdParent({storage:fresh.storage,provider:fresh.provider,bundle:sponsor.bundle,
+   confirmedRootPin:pin,confirmedSelectedHead:'0'.repeat(64),explicit:true}),/CONFIRMATION_REQUIRED/);
+  assert.deepEqual(fresh.rows(),beforePin);
+  await acceptHouseholdParent({storage:fresh.storage,provider:fresh.provider,bundle:sponsor.bundle,
+   confirmedRootPin:pin,confirmedSelectedHead:retired.head,explicit:true});
+  const recipient=()=>fresh.readmission(pin,{confirmed,recoveryImport:importing()});
+  const author=a.readmission(pin),approver=b.readmission(pin);
+  const request=await recipient().request({householdId:scope.id,sponsorParent:sponsor,explicit:true});
+  const challenge=await author.issue({request,explicit:true});
+  const response=await recipient().answer({householdId:scope.id,message:challenge,explicit:true});
+  let decision=await author.prepare({response,bindings:[await approver.binding()],explicit:true});
+  assert.equal(decision.proposal.manifest.version,8);
+  assert.deepEqual(decision.proposal.manifest.entries.map(e=>e.recipeId),[null,'broth','soup']);
+  decision=await author.approve(confirm(decision));
+  decision=await approver.approve(confirm(decision));
+  const beforePublish=a.rows();
+  const invalid=structuredClone(decision);
+  invalid.proposal.recoveryProof.possession.signature='0'.repeat(128);
+  await assert.rejects(()=>author.publish(confirm(invalid)),/INVALID_PROOF|INVALID_RECOVERY_PROOF/);
+  assert.deepEqual(a.rows(),beforePublish);
+  const publication=await author.publish(confirm(decision));
+  assert.equal((await author.publish(confirm(decision))).replayed,true);
+  const memberBytes=await author.seal({operationId:publication.operationId,recipientDevice:b.deviceId});
+  const memberInstall=()=>b.readmission(pin).install({bytes:memberBytes,proposal:decision.proposal,fresh:false,explicit:true});
+  assert.equal((await memberInstall()).acceptedHead,publication.acceptedHead);
+  assert.equal((await memberInstall()).replayed,true);
+  const bytes=await author.seal({operationId:publication.operationId,recipientDevice:fresh.deviceId});
+  const receive=(contents=bytes)=>recipient().install({bytes:contents,proposal:decision.proposal,fresh:true,explicit:true});
+  const beforeInstall=fresh.rows(), corruptFile=bytes.slice();
+  corruptFile[corruptFile.length-1]^=1;
+  await assert.rejects(()=>receive(corruptFile),/INVALID_RECIPIENT/);
+  assert.deepEqual(fresh.rows(),beforeInstall);
+  fresh.fault=step=>{if(step==='draft-rotation-recipient-receipt')throw Error('interrupt recovery install');};
+  try{await assert.rejects(()=>receive(),/IO/);}
+  finally{fresh.fault=null;}
+  assert.deepEqual(fresh.rows(),beforeInstall);
+  const installed=await receive();
+  assert.equal(installed.acceptedHead,publication.acceptedHead);
+  fresh.close();fresh.open();
+  const joined=await joinedHouseholdAuthority({storage:fresh.storage,scope,pin,provider:fresh.provider,deviceId:fresh.deviceId,sodium,
+   ...householdReceiverIds(sodium,scope,fresh.deviceId),confirmedParent:retired.head,pins:{list:async()=>[confirmed]},
+   paired:{keys:fresh.keys(),useWrapping:fresh.withWrapping,LoroDoc},allowDraftRotation:true});
+  const runtime=await mount(fresh,joined);
+  assert.equal(runtime.scope.branchHead,publication.acceptedHead);
+  assert.equal(runtime.scope.scopeId,scope.id);
+  assert.equal(runtime.authority.rootPin,pin);
+  assert.equal((await receive()).replayed,true);
+  const cooking=await bindHouseholdContent({runtime}).readCooking();
+  assert.deepEqual(cooking.separateRecipeIds,['broth','soup']);
+  assert.deepEqual(cooking.recipes.map(recipe=>recipe.title),['broth','soup']);
+  assert.deepEqual(cooking.pantry.map(item=>item.name),['Sea salt']);
+  assert.deepEqual(fresh.rows().filter(({key})=>JSON.parse(key).includes(originalScope.id)),originalRows);
+  assert.equal((await recipient().installed())[0].acceptedHead,publication.acceptedHead);
+  await assert.rejects(()=>fresh.keys().useIdentity(keyIdentity(fresh.deviceId,'old-epoch'),()=>{}),/NOT_FOUND/);
+  for(const row of beforePublish.filter(({key})=>['document','document-owner','local-key'].includes(JSON.parse(key)[0]))){
+   assert.deepEqual(a.rows().find(next=>next.key===row.key),row);
   }
  });
 });

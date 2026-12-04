@@ -59,23 +59,31 @@ export async function joinedHouseholdAuthority({storage,scope,pin,provider,devic
  const draft=await discoverSelectedDraftRotation(raw.value,provider);
  const removal=draft??await discoverSelectedAdultRemoval(raw.value,provider);
  if(removal){
-  if(!(draft?allowDraftRotation:allowAdultRemoval)||!paired?.keys||!paired.LoroDoc||operationId!==householdReceiverIds(sodium,scope,deviceId).operationId)throw Error('INVALID_ADMISSION');
+  const recovered=draft?.recoveredDeviceId===deviceId;
+  if(!paired?.keys||!paired.LoroDoc||operationId!==householdReceiverIds(sodium,scope,deviceId).operationId)throw Error('INVALID_ADMISSION');
   const role=removal.authorDeviceId===deviceId?'sponsor':'recipient';
   const receiptMethod=draft
    ? (role==='sponsor'?'readDraftRotationPublication':'readDraftRotationRecipient')
    : (role==='sponsor'?'readAdultRemovalPublication':'readAdultRemovalRecipient');
   const readReceipt=()=>storage[receiptMethod](scope.id,removal.operationId);
   const first=await readReceipt();
+  if(draft&&!first.value&&first.ok&&confirmedParent===raw.value.acceptedParent){
+   const publicParent=await verifyPublicParent(storage,scope,pin,provider,{publicRotation:true});
+   if(!publicParent.nodes.get(confirmedParent).devices.some(d=>d.active&&d.deviceId===deviceId))return null;
+  }
   if(!first.ok||!first.value||!same(first.value.next,raw.value))throw Error('INVALID_ADMISSION');
+  if(!(draft?allowDraftRotation||recovered:allowAdultRemoval))throw Error('INVALID_ADMISSION');
   const rotation={operationId:removal.operationId,role,withWrapping:paired.useWrapping};
   const resolved=await (draft?resolveDraftRotationRuntimeAuthority:resolveAdultRemovalRuntimeAuthority)({storage,scope,pin,provider,authorDevice:deviceId,operationId:removal.operationId,role,sodium,LoroDoc:paired.LoroDoc,keys:paired.keys,withWrapping:paired.useWrapping});
   const savedPin=(await pins?.list())?.find(value=>value?.scope?.kind==='household'&&value.scope.id===scope.id);
   if(confirmedParent!==undefined&&confirmedParent!==savedPin?.head)throw Error('INVALID_ADMISSION');
   let chain;try{chain=JSON.parse(decoder.decode(first.value.expected.authorityState));}catch{throw Error('INVALID_ADMISSION');}
-  await verifyJoinedOrigin({chain,expectedParent:first.value.expected.acceptedParent,savedPin,storage,scope,pin,provider,sodium,deviceId,legacy});
+  if(recovered){
+   if(!savedPin||savedPin.pin!==pin||savedPin.head!==first.value.expected.acceptedParent||role!=='recipient')throw Error('INVALID_ADMISSION');
+  }else await verifyJoinedOrigin({chain,expectedParent:first.value.expected.acceptedParent,savedPin,storage,scope,pin,provider,sodium,deviceId,legacy});
   const after=await readReceipt(),current=await storage.readPairingAuthority(scope);
   if(!after.ok||!after.value||!same(after.value,first.value)||!current.ok||!same(current.value,raw.value))throw Error('INVALID_ADMISSION');
-  return draft?{resolved,installedSet:null,draftRotation:rotation}:{resolved,installedSet:null,adultRemoval:rotation};
+  return draft?{resolved,installedSet:null,draftRotation:rotation,...(recovered?{recovered:true}:{})}:{resolved,installedSet:null,adultRemoval:rotation};
  }
  // This opt-in is reserved for the future allocator/bootstrap integration.
  // The untrusted head locates a receipt; the resolver authenticates it and
