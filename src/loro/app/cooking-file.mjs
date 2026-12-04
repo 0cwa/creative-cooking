@@ -36,6 +36,7 @@ export function cookingFiles({runtime,service,recipeCatalogVersion=/** @type {1|
   return new Uint8Array(row.bytes);
  }
  async function verifyRoute(bytes,expectedId,expectedAuthor){
+  if(runtime.authority?.draftRotation&&!runtime.draftRotationWritable)throw Error('READ_ONLY_WORKSPACE');
   if(!(bytes instanceof Uint8Array))throw Error('MALFORMED');
   if(bytes.length>MAX_OBJECT)throw Error('TOO_LARGE');
   const auth=await runtime.authorization(),opened=await runtime.codec.openContent(bytes,auth.signingKeyRefs);

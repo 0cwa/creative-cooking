@@ -110,18 +110,18 @@ async function open({name,create,openDatabase,openMaster,sodium,LoroDoc,decodeIm
   const returnedPolicy=!selected?originalHouse.returnedPolicy:undefined;
   const adultRemoval=selected?.adultRemoval??(!selected?originalHouse.adultRemoval:undefined);
   const draftRotation=selected?.draftRotation??(!selected?originalHouse.draftRotation:undefined);
-  const readOnlyPolicy=activatedPolicy||returnedPolicy||adultRemoval;
-  const restrictedAuthority=readOnlyPolicy||draftRotation;
   const household=await openWorkspaceHouseholdRuntime({storage,resolved:house,installedSet,activatedPolicy,returnedPolicy,adultRemoval,draftRotation,pin:activePin,provider,
    sodium,keys,signing:{...signing,publicKey:signingRef},wrapping,LoroDoc,decodeImportBlobMeta});
+  const readOnlyPolicy=activatedPolicy||returnedPolicy||adultRemoval||draftRotation&&!household.draftRotationWritable;
+  const restrictedAuthority=readOnlyPolicy||draftRotation;
   const disclosure=disclosureService({storage,scope:activeScope,rootPin:activePin,provider,deviceId:r.device,
    installedSet:installedSet?{...installedSet,sodium,LoroDoc}:null,
-   draftRotation:draftRotation?{...household.authority.draftRotation.options,LoroDoc}:undefined});
+   draftRotation:household.draftRotationWritable?{...household.authority.draftRotation.options,LoroDoc}:undefined});
   const selectedId=selected?.scope.id??null;
   const withCurrent=use=>selection.withCurrent(selectedId,use);
   const active=fn=>(...args)=>withCurrent(()=>fn(...args));
   const activeMethods=methods=>Object.fromEntries(Object.entries(methods).map(([name,fn])=>[name,active(fn)]));
-  const policyStatus=restrictedAuthority?{needsSetup:false,needsRenewal:!!draftRotation}:await withCurrent(()=>bootstrapDisclosurePolicy(storage,activeScope.id,disclosure));
+  const policyStatus=restrictedAuthority?{needsSetup:false,needsRenewal:household.draftRotationWritable}:await withCurrent(()=>bootstrapDisclosurePolicy(storage,activeScope.id,disclosure));
   const selectionControls={available:selection.available,select:selection.select,clear:selection.clear};
   const householdPairing=bindHouseholdPairing({
    name,sodium,storage,master,provider,store,scope:activeScope,pin:activePin,deviceId:r.device,adultId:house.adultId,

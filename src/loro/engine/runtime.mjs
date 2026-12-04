@@ -36,6 +36,9 @@ export class OfflineRuntime {
     if (!scope.scopeId || !scope.documentId || !scope.branchHead || !scope.epochId || !scope.authorDevice || !scope.suiteId || !Array.isArray(scope.policyHashes) || !Array.isArray(scope.acceptedAuthors) || !scope.acceptedAuthors.includes(scope.authorDevice)) throw new Error('MALFORMED_SCOPE');
   }
   get recipeId() { return this.#recipeId; }
+  get draftRotationWritable() {
+    return this.authority?.draftRotation?.resolved?.state?.events?.at(-1)?.rotation?.manifest?.version===7;
+  }
   async forRecipe(recipeId, creation = /** @type {{codec:any;prepareKey:()=>Promise<any>}|null} */(null)) {
     if (this.#recipeId !== null || !this.authority || (this.authority.kind ?? 'household') !== 'household') throw Error('INVALID_RECIPE_DOCUMENT');
     if(creation&&(this.authority?.activatedPolicy||this.authority?.returnedPolicy||this.#rotation))throw Error('SOURCE_PROVENANCE_REQUIRED');
@@ -129,7 +132,7 @@ export class OfflineRuntime {
     const stored=required(await this.storage.reopenBranchDocument(expectedAuthority,this.scope.documentId));
     if(this.#rotation){
       if(!stored||!pairedSeed||
-        ((!this.authority.draftRotation||stored.revision===0)&&
+        ((!this.draftRotationWritable||stored.revision===0)&&
           (stored.revision!==0||!same(stored.bytes,pairedSeed.snapshot))))throw Error('INVALID_SOURCE');
     }
     if(sourceClaims){
@@ -162,7 +165,7 @@ export class OfflineRuntime {
     return this.#prepareOnDocument(input,null,undefined,true);
   }
   async #prepareOnDocument({operationId, command, deviceSequence}, staged, verifyRecipeSource, activatedEdit=false, withDisclosurePolicy=false) {
-    if(this.authority?.adultRemoval || this.authority?.draftRotation&&!withDisclosurePolicy ||
+    if(this.#rotation&&!(this.draftRotationWritable&&withDisclosurePolicy) ||
       this.authority?.returnedPolicy || (this.authority?.activatedPolicy&&!activatedEdit))throw Error('SOURCE_PROVENANCE_REQUIRED');
     command=structuredClone(command);
     command=checkCommand(command);
@@ -196,8 +199,8 @@ export class OfflineRuntime {
   }
   /** Atomically commit ordered commands against one authority-bound document. */
   async executeBatch({operationId,items},verifyRecipeSource=undefined,{withDisclosurePolicy=false}={}) {
-    if(this.authority?.activatedPolicy||this.authority?.returnedPolicy||this.authority?.adultRemoval||
-      this.authority?.draftRotation&&!withDisclosurePolicy)throw Error('SOURCE_PROVENANCE_REQUIRED');
+    if(this.authority?.activatedPolicy||this.authority?.returnedPolicy||
+      this.#rotation&&!(this.draftRotationWritable&&withDisclosurePolicy))throw Error('SOURCE_PROVENANCE_REQUIRED');
     if(typeof operationId!=='string'||!operationId||!Array.isArray(items)||!items.length) throw Error('MALFORMED');
     items=structuredClone(items);
     await this.authorize();

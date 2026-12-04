@@ -1545,7 +1545,13 @@ test('imported archive readmits a fresh device to the selected recipe set after 
   assert.equal(runtime.scope.scopeId,scope.id);
   assert.equal(runtime.authority.rootPin,pin);
   assert.equal((await receive()).replayed,true);
-  const cooking=await bindHouseholdContent({runtime}).readCooking();
+  const content=bindHouseholdContent({runtime});
+  const beforeUnsupportedWrite=fresh.rows();
+  assert.equal(runtime.draftRotationWritable,false);
+  assert.throws(()=>content.execute('unsupported-v8-write',[]),/READ_ONLY_WORKSPACE/);
+  await assert.rejects(()=>runtime.executeBatch({},undefined,{withDisclosurePolicy:true}),/SOURCE_PROVENANCE_REQUIRED/);
+  assert.deepEqual(fresh.rows(),beforeUnsupportedWrite);
+  const cooking=await content.readCooking();
   assert.deepEqual(cooking.separateRecipeIds,['broth','soup']);
   assert.deepEqual(cooking.recipes.map(recipe=>recipe.title),['broth','soup']);
   assert.deepEqual(cooking.pantry.map(item=>item.name),['Sea salt']);
