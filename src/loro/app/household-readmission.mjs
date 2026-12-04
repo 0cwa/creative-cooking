@@ -1,16 +1,20 @@
 // Public exchanges can request or authorize access. Only an authenticated,
 // recipient-specific rotation file can install a household key.
-import {readAuthority,verifyAuthority} from '../authority/chain.mjs';
+import {verifyDraftRotationGrant} from '../compromise/draft-rotation-grant.mjs';
+import {verifyRecoverySetProof} from '../compromise/draft-rotation-successor.mjs';
+import {publishDraftRotation} from '../compromise/publish-draft-rotation.mjs';
+import {releaseDraftRotation,reopenDraftRotationSponsor} from '../compromise/release-draft-rotation.mjs';
+import {encodeDraftRotationRelease} from '../pairing/draft-rotation-wire.mjs';
 import {admissionThreshold,domain} from '../authority/validator.mjs';
 import {recoverySenderKeyBytes,verifyRecoveryProof} from '../compromise/recovery-proof.mjs';
 import {digest,exact,hex,same,verifyRevocation,verifySignature} from '../compromise/revocation.mjs';
 import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
-import {answerRecoveryChallenge,continuityBindingBytes,continuityPublicKey,persistRecoveryChallenge,
+import {answerRecoveryChallenge,checkRecoveryReadmission,continuityBindingBytes,continuityPublicKey,persistRecoveryChallenge,
  recoveryBindingOnAncestry,recoveryClaimBytes,recoveryClaimHash,recoveryConfirmationBytes,verifyRecoveryClaim,verifyRecoveryPossession} from '../recovery/readmission.mjs';
 import {recoveryHash} from '../recovery/enrollment.mjs';
 import {inspectPersonal} from '../recovery/recovery.mjs';
 import {openRecoveryArchive} from './recovery-archive.mjs';
-import {verifyHouseholdParentRecord} from './household-parent.mjs';
+import {exportHouseholdParent,verifyHouseholdParentRecord} from './household-parent.mjs';
 
 const slot=(...parts)=>JSON.stringify(['recovery-install',...parts]);
 const challengeDomain='household-readmission-challenge';
@@ -28,16 +32,17 @@ const needsRecovery=(parent,claim)=>{
 
 export function householdReadmission({
  storage,scope,pin,provider,sodium,run,runtime,rotation,withSecrets,deviceId,signingKey,wrappingPublicKey,
- personalScopeId,personalPin,recovery,recoveryImport,pins,transfer
+ personalScopeId,personalPin,recovery,recoveryImport,pins,transfer,keys,service=runtime?.disclosure,LoroDoc=runtime?.LoroDoc
 }){
  const context={sodium,storage,scope,pin,provider}, registry=storage.continuity;
  const registryInput={...context};
  const sign=async (body)=>hex(await provider.sign(signingKey,body));
  const local=async()=>{
-  const current=await readAuthority(storage,scope,pin,provider), {nodes}=await verifyAuthority(current.state,pin,provider);
-  const parent=nodes.get(current.activeHead), device=eligible(parent,deviceId);
+  const verified=await verifyPublicParent(storage,scope,pin,provider,{publicRotation:true});
+  const current={state:verified.state,activeHead:verified.state.activeHead};
+  const parent=verified.nodes.get(current.activeHead), device=eligible(parent,deviceId);
   if(!device)throw Error('NO_AUTHORIZED_DEVICE');
-  return {current,nodes,parent,device};
+  return {current,parent,device};
  };
  const registration=(owner)=>registry.current({...registryInput,owner});
  const claims=(claim,registered)=>({...context,...claim,continuityRegistry:registry,
@@ -73,7 +78,7 @@ export function householdReadmission({
  async function freshParent(householdId){
   const confirmed=(await pins.list()).find(p=>p.scope.id===householdId);
   if(!confirmed)throw Error('CONFIRMATION_REQUIRED');
-  const verified=await verifyPublicParent(storage,confirmed.scope,confirmed.pin,provider);
+  const verified=await verifyPublicParent(storage,confirmed.scope,confirmed.pin,provider,{publicRotation:true});
   if(verified.state.activeHead!==confirmed.head)throw Error('STALE_AUTHORITY');
   return {...verified,confirmed,parent:verified.nodes.get(confirmed.head)};
  }
@@ -106,16 +111,21 @@ export function householdReadmission({
    const confirmed=(await pins.list()).find(p=>p.scope.id===event.householdId);
    if(!confirmed||!same(request.claim,proposal.recoveryProof.claim)||event.parentHead!==confirmed.head)throw Error('INVALID_RECOVERY_PROOF');
    // Exact retries may use the durable receipt's original independently pinned parent.
-   const {parent,nodes,state,record,installed}=await transfer.readRecoveryParent(confirmed);
+   const parentProof=await transfer.readRecoveryParent(confirmed,event.proposalId);
+   const {parent,nodes,state,record,installed}=parentProof;
    if(request.sponsor){
     if(request.sponsor.deviceId!==event.authorDeviceId)throw Error('INVALID_SPONSOR');
     await checkSponsor(request.sponsor,confirmed,parent,record.authorizationSnapshot);
    }else if(!installed)throw Error('MISSING_SPONSOR_PARENT');
-   const checked=await verifyRevocation({provider,parent,...proposal});
+   const set=proposal.manifest?.version===8;
+   if(set)await verifyRecoverySetProof({...parentProof,provider,item:proposal.item,recoveryProof:proposal.recoveryProof});
+   const checked=set?await verifyDraftRotationGrant({provider,pin:confirmed.pin,...parentProof,...proposal}):
+    await verifyRevocation({provider,parent,...proposal});
    await verifyRecoveryProof({sodium,provider,parent,nodes,event,proof:proposal.recoveryProof});
    if(!await recoveryBindingOnAncestry(provider,state.events,parent.head,proposal.recoveryProof.binding.checkpoint))throw Error('INVALID_RECOVERY_PROOF');
-   return {...checked,scope:confirmed.scope,claimHash:event.subject.claimHash,parentSnapshot:record.authorizationSnapshot};
+   return {...checked,scope:confirmed.scope,claimHash:event.subject.claimHash,parentSnapshot:record.authorizationSnapshot,sourceRevision:record.revision,adultId:request.claim.owner,recoveryRequest:request};
   }
+ const rotationOptions={scope,pin,provider,sodium,storage,keys,LoroDoc,deviceId};
  const registrationState=(owner,bindingHash)=>slot('registered-catalog',scope.id,owner,bindingHash);
  const catalogFor=(owner,bindingHash)=>bindingHash?run(false,tx=>tx.get(registrationState(owner,bindingHash))):null;
  function rememberCatalog(owner,bindingHash,catalogHash){
@@ -128,9 +138,11 @@ export function householdReadmission({
  return {
   async exportSponsorParent(){
    const {current}=await local();
-   const bundle={version:1,scope,rootPin:pin,selectedHead:current.activeHead,state:current.state};
-   const sponsor={deviceId,snapshot:await digest(provider,'authority-state',current.state)};
-   return {bundle,sponsor:{...sponsor,signature:await sign(domain(sponsorDomain,sponsorBody(sponsor,{scope,pin,head:current.activeHead})))}};
+   const bundle=runtime.authority?.draftRotation?await exportHouseholdParent({storage,scope,pin,provider,runtime}):
+    {version:1,scope,rootPin:pin,selectedHead:current.activeHead,state:current.state};
+   if(bundle.selectedHead!==current.activeHead||!same(bundle.state,current.state))throw Error('STALE_AUTHORITY');
+   const sponsor={deviceId,snapshot:await digest(provider,'authority-state',bundle.state)};
+   return {bundle,sponsor:{...sponsor,signature:await sign(domain(sponsorDomain,sponsorBody(sponsor,{scope,pin,head:bundle.selectedHead})))}};
   },
   async createArchive(){
    const {device}=await local();
@@ -255,20 +267,49 @@ export function householdReadmission({
   },
   async publish({proposal,confirmed,explicit}){
    requireExplicit(explicit);
-   return rotation.publish({proposal,confirmed,explicit,recoveryRun:run,continuityRegistry:registry});
+   if(proposal.manifest?.version!==8)return rotation.publish({proposal,confirmed,explicit,recoveryRun:run,continuityRegistry:registry});
+   const proof=proposal.recoveryProof,{event}=proposal.item,operationId=event.proposalId;
+   const prior=await storage.readDraftRotationPublication(scope.id,operationId);
+   if(!prior.ok)throw Error(prior.error.code);
+   if(prior.value){
+    const checked=await rotation.review(proposal,true,true);
+    if(checked.confirmation!==confirmed)throw Error('REVIEW_CHANGED');
+    const opened=await reopenDraftRotationSponsor({...rotationOptions,operationId,expectedProposal:proposal});
+    return {acceptedHead:opened.record.acceptedParent,operationId,replayed:true};
+   }
+   const checked=await review(proposal,true);
+   if(checked.confirmation!==confirmed)throw Error('REVIEW_CHANGED');
+   const authorization=await checkRecoveryReadmission({...context,recoveryRun:run,continuityRegistry:registry,
+    ...claimProof(proof),continuityBinding:proof.binding,continuityBindingSignature:proof.bindingSignature,
+    possession:proof.possession,confirmations:proof.confirmations});
+   if(authorization.reason!=='ADMISSION_TRANSITION_REQUIRED')throw Error('INVALID_RECOVERY_PROOF');
+   const {claimHash,bindingHash,bindingGeneration:generation,owner}=event.subject;
+   const {tokenCommitment,sealed}=proof.challenge;
+   const saved=await publishDraftRotation({runtime,sodium,keys,service,signingKey,proposal,
+    withSigningSecret:use=>withSecrets(({signingSecret})=>use(signingSecret)),
+    confirmation:{explicit,eventHash:checked.eventHash,grantHash:checked.grantHash},
+    recoveryGuard:{claimHash,bindingHash,generation,owner,tokenCommitment,sealed}});
+   return {acceptedHead:saved.head,operationId,replayed:false};
   },
   async status(){
    const {current,parent}=await local();
-   const entry=current.state.events.find(e=>e.event.kind==='recoverDevice'&&e.rotation?.grant?.version===2&&e.rotation.grant.eventHash===parent.head);
+   const entry=current.state.events.find(e=>e.event.kind==='recoverDevice'&&[1,2].includes(e.rotation?.grant?.version)&&e.rotation.grant.eventHash===parent.head);
    let published=null;
-   if(entry?.rotation.localDeviceId===deviceId){
-    const {event,approvals,authorSignature,rotation:{grant,manifest,recipientBindings,recoveryProof,operationId}}=entry;
+   if(entry?.event.authorDeviceId===deviceId){
+    const {event,approvals,authorSignature,rotation:{grant,manifest,recipientBindings,recoveryProof}}=entry;
+    const operationId=event.proposalId;
     published={operationId,recipients:parent.runtime.acceptedRecipients.filter(id=>id!==deviceId),
      proposal:{item:{event,approvals,authorSignature},grant,manifest,recipientBindings,recoveryProof}};
    }
    return {head:parent.head,reopen:parent.head!==runtime.scope.branchHead?parent.head:null,published};
   },
-  seal(input){return rotation.seal({...input,kind:'recovery'});},
+  async seal(input){
+   const {current}=await local();
+   const selected=current.state.events.find(e=>e.event.proposalId===input.operationId&&e.event.kind==='recoverDevice'&&
+    e.rotation?.manifest?.version===8&&e.rotation.grant.eventHash===current.activeHead);
+   if(!selected)return rotation.seal({...input,kind:'recovery'});
+   return encodeDraftRotationRelease(await releaseDraftRotation({...rotationOptions,operationId:input.operationId,recipientDeviceId:input.recipientDevice}));
+  },
   binding:rotation.binding,
   reviewRecipient,
   async install({proposal,bytes,fresh,explicit}){
@@ -277,6 +318,10 @@ export function householdReadmission({
    // Existing-device retries can use their durable receipt after moving heads.
    const event=proposal?.item?.event;
    if(event?.kind!=='recoverDevice')throw Error('INVALID_RECOVERY_PROOF');
+   if(proposal.manifest?.version===8){
+    const checked=await reviewRecipient({proposal,fresh});
+    return transfer.installRecipeRecovery({...checked,proposal,bytes,fresh});
+   }
    const checked=fresh?await reviewRecipient({proposal,fresh}):{
     scope,claimHash:event.subject.claimHash,eventHash:await digest(provider,'event',event),
     grantHash:await digest(provider,'rotation-distribution-grant',Object.fromEntries(Object.entries(proposal.grant).filter(([k])=>k!=='signatures')))

@@ -1074,7 +1074,10 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
   async commitDraftRotationPublication(input:AdultRemovalPublication,guard:SelectedHouseholdSources,evidence:DraftRotationEvidence) {
     return this.commitDocumentSetRotation(input,guard,'draft-rotation',snapshot(evidence));
   }
-  private async commitDocumentSetRotation(input:AdultRemovalPublication,guard:SelectedHouseholdSources,kind:'adult-removal'|'draft-rotation',evidence?:DraftRotationEvidence) {
+  async commitRecipeRecoveryPublication(input:AdultRemovalPublication,guard:SelectedHouseholdSources,recovery:NonNullable<ProjectionPublication['recovery']>) {
+    return this.commitDocumentSetRotation(input,guard,'draft-rotation',undefined,snapshot(recovery));
+  }
+  private async commitDocumentSetRotation(input:AdultRemovalPublication,guard:SelectedHouseholdSources,kind:'adult-removal'|'draft-rotation',evidence?:DraftRotationEvidence,recovery?:NonNullable<ProjectionPublication['recovery']>) {
     input=snapshot(input);guard=snapshot(guard);
     if(!validAdultRemovalPublication(input))return fail('MALFORMED');
     const {expected,next,operationId,documents}=input, scope=expected.scope.id;
@@ -1088,7 +1091,7 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     const sources=[...guard.entries,...(guard.members??[])];
     if(documents.slice(1).some(d=>!sources.some(s=>s.recipeId===d.recipeId&&s.documentId===d.sourceDocumentId&&s.revision===d.sourceRevision)))
       return fail('MALFORMED');
-    if(kind==='draft-rotation'&&(!evidence||!hexOf(evidence.draftId,64)||!hexOf(evidence.reportHash,64)||
+    if(kind==='draft-rotation'&&!recovery&&(!evidence||!hexOf(evidence.draftId,64)||!hexOf(evidence.reportHash,64)||
       evidence.draft?.draftId!==evidence.draftId||evidence.draft?.reportHash!==evidence.reportHash||
       evidence.draft.scopeId!==scope||!sameRecord(evidence.draft.guard,guard)||
       !validSelectedReportRecord(evidence.frozen?.record,evidence.reportHash)||
@@ -1100,6 +1103,16 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       const catalog=key('projection-document-set',scope,next.acceptedParent);
       if(!sameRecord(await tx.get(authority),expected)||await tx.get(publication)!==undefined||await tx.get(catalog)!==undefined)conflict();
       await this.requireSelectedHouseholdSources(tx,guard);
+      if(recovery){
+        const checked=await readContinuityHead(tx,scope,recovery.owner);
+        if(!checked.ok)return corrupt();
+        const head=checked.value?.head;
+        const challenge=await tx.get(key('recovery-readmission-challenge',scope,recovery.claimHash));
+        if(!head||head.generation!==recovery.generation||head.bindingHash!==recovery.bindingHash||
+          !challenge||challenge.claimHash!==recovery.claimHash||challenge.tokenCommitment!==recovery.tokenCommitment||
+          challenge.sealed!==recovery.sealed||await tx.get(key('recovery-challenge-consumed',scope,recovery.claimHash))!==undefined)conflict();
+        await tx.put(key('recovery-challenge-consumed',scope,recovery.claimHash),operationId);
+      }
       if(evidence){
         const {draftId,reportHash,draft,frozen}=evidence;
         if(!sameRecord(await tx.get(key('compromise-selected-draft-v1',scope,draftId)),draft)||
@@ -1129,11 +1142,11 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
   async commitAdultRemovalRecipient(input:AdultRemovalRecipient) {
     return this.commitDocumentSetRotationRecipient(input,'adult-removal');
   }
-  async commitDraftRotationRecipient(input:AdultRemovalRecipient) {
+  async commitDraftRotationRecipient(input:AdultRemovalRecipient,recoveryRequest?:HouseholdReadmissionRequest) {
     if(input?.version!==2)return fail('MALFORMED');
-    return this.commitDocumentSetRotationRecipient(input,'draft-rotation');
+    return this.commitDocumentSetRotationRecipient(input,'draft-rotation',recoveryRequest&&snapshot(recoveryRequest));
   }
-  private async commitDocumentSetRotationRecipient(input:AdultRemovalRecipient,kind:'adult-removal'|'draft-rotation') {
+  private async commitDocumentSetRotationRecipient(input:AdultRemovalRecipient,kind:'adult-removal'|'draft-rotation',recoveryRequest?:HouseholdReadmissionRequest) {
     input=snapshot(input);
     if(!validAdultRemovalRecipient(input))return fail('MALFORMED');
     const {expected,next,operationId,documents}=input, scope=expected.scope.id;
@@ -1141,6 +1154,7 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       const authority=key('pairing-authority','household',scope), receipt=key(kind+'-recipient',scope,operationId);
       const catalog=key('projection-document-set',scope,next.acceptedParent);
       if(!sameRecord(await tx.get(authority),expected)||await tx.get(receipt)!==undefined||await tx.get(catalog)!==undefined)conflict();
+      if(recoveryRequest&&!sameRecord(await tx.get(key('recovery-install','readmission-request',scope,input.recipientDeviceId)),recoveryRequest))conflict();
       for(const d of documents)if(await tx.get(key('document-owner',scope,d.documentId))!==undefined||
         await tx.get(key('document',scope,d.documentId))!==undefined||await tx.get(key('projection-document',scope,d.documentId))!==undefined)conflict();
       for(const {localKey} of documents)if((await installLocalKey(tx,localKey.record,localKey.catalog)).replayed)conflict();

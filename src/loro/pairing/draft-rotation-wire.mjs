@@ -31,12 +31,12 @@ function parts({bytes,proof,publisherRecord,proposal},checkProposal=true) {
  if(!Array.isArray(envelope)||envelope.length!==3||envelope[0]!=='creative-cooking/authority-candidate/v1'||
     envelope[1]!=='draft-rotation-publication-v1'||!fields(envelope[2],['body','signature'])||
     !/^[0-9a-f]{128}$/.test(envelope[2].signature)||!sameBytes(proof,domain(envelope[1],envelope[2])))throw Error('INVALID_FILE');
- const body=envelope[2].body;
- if(!fields(body,['version','operationId','scope','deviceId','parentSnapshot','nextSnapshot','item','grant','manifest','recipientBindings','documents','keyCommitments','fileCommitments'])||
+ const body=envelope[2].body,recovery=body?.item?.event?.kind==='recoverDevice';
+ if(!fields(body,['version','operationId','scope','deviceId','parentSnapshot','nextSnapshot','item','grant','manifest','recipientBindings','documents','keyCommitments','fileCommitments',...(recovery?['recoveryProof']:[])])||
     body.version!==1||!same(body.scope,publisherRecord.scope)||body.nextSnapshot!==publisherRecord.authorizationSnapshot||
-    !body.item?.event||body.item.event.kind!=='revokeDevice'||body.item.event.version!==2||body.item.event.proposalId!==body.operationId||
-    body.grant?.version!==1||body.manifest?.version!==7||!Array.isArray(body.recipientBindings))throw Error('INVALID_FILE');
- const recovered={item:body.item,grant:body.grant,manifest:body.manifest,recipientBindings:body.recipientBindings};
+    !body.item?.event||(!recovery&&body.item.event.kind!=='revokeDevice')||body.item.event.version!==2||body.item.event.proposalId!==body.operationId||
+    body.grant?.version!==1||body.manifest?.version!==(recovery?8:7)||!Array.isArray(body.recipientBindings))throw Error('INVALID_FILE');
+ const recovered={item:body.item,grant:body.grant,manifest:body.manifest,recipientBindings:body.recipientBindings,...(recovery?{recoveryProof:body.recoveryProof}:{})};
  if(checkProposal && !same(proposal,recovered))throw Error('INVALID_FILE');
  return {size,encodedHeader,proposal:recovered};
 }
