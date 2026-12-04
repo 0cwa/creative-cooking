@@ -87,7 +87,7 @@ export function HouseholdReadmission(){
     const active=await refresh();
     if(active.head!==saved.acceptedHead)throw Error('STALE_AUTHORITY');
    }
-   setStatus(saved.replayed?'This exact household rotation is already saved.':'Household rotation saved. Reopen to edit on the new branch.');
+   setStatus(saved.replayed?'This exact household rotation is already saved.':'Household rotation saved. Reopen the household to use the new branch.');
   }finally{if(!keep)release();}
  }
  const pickFile=()=>chooseExchangeFile({accept:['.cc-recovery'],minBytes:48,maxBytes:16*1024*1024+48});
@@ -199,7 +199,9 @@ export function HouseholdReadmission(){
    <Text selectable>{`Fresh device ${decision.proposal.item.event.subject.deviceId} · Recovered adult ${decision.proposal.item.event.subject.owner}`}</Text>
    <Text selectable>{`Parent ${decision.proposal.item.event.parentHead} · Recovery generation ${decision.proposal.item.event.subject.bindingGeneration}`}</Text>
    <Text selectable>{`Decision ${decision.eventHash} · Grant ${decision.grantHash}`}</Text>
-   <Text selectable>{`Source revision ${decision.proposal.manifest.sourceRevision??'empty'} · Source hash ${decision.proposal.manifest.sourceHash}`}</Text>
+   {decision.proposal.manifest.version===8
+    ? <Text selectable>{`Separate recipes ${decision.proposal.manifest.entries.length-1} · Source set ${decision.proposal.manifest.sourceSetHash}`}</Text>
+    : <Text selectable>{`Source revision ${decision.proposal.manifest.sourceRevision??'empty'} · Source hash ${decision.proposal.manifest.sourceHash}`}</Text>}
    <Text selectable>{`Recipients ${decision.proposal.grant.recipients.join(', ')}. ${decision.approvals} of ${decision.required} required adults.`}</Text>
   </View>}
   {fresh&&installed.filter(entry=>entry.scope.id!==workspace.household.scope.scopeId).map(entry=><View key={entry.scope.id}>

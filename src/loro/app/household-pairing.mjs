@@ -43,13 +43,13 @@ export function householdPairing({
     keys.use(wrapping.operationId, wrapping.identity, wrappingSecret => fn({signingSecret, wrappingSecret})));
   const transfer = householdTransfer({
     ...authority, name, sodium, master, sessionStore:store, deviceId, runtime, service, keys:pins, LoroDoc,
-    withSecrets, prepareJoinedSequences, finalizeJoinedSequences
+    withSecrets, localKeys:keys, adultId, prepareJoinedSequences, finalizeJoinedSequences
   });
   const revocation=householdRevocation({...preparation,master,runtime,signingKey,wrappingPublicKey,withSecrets,LoroDoc,sha256});
   const adultRemoval=householdAdultRemoval({...member,sodium,runtime,service,signingKey,randomUUID,revocation,keys,withSecrets,LoroDoc});
   const draftRotation=householdDraftRotation({...member,sodium,runtime,signingKey,randomUUID,revocation,keys,withSecrets,LoroDoc});
   const readmission=continuity&&householdReadmission({...authority,sodium,runtime,rotation:revocation,withSecrets,
-    deviceId,signingKey,wrappingPublicKey,pins,transfer,...continuity});
+    deviceId,signingKey,wrappingPublicKey,pins,transfer,keys,service,LoroDoc,...continuity});
   const ownDevice=householdOwnDevice({name,sodium,storage,scope,pin,provider,store,pins,identity,runtime,service,keys,master,withSecrets,
     LoroDoc,prepareJoinedSequences,finalizeJoinedSequences,randomUUID});
   const installed = new Set();
@@ -63,7 +63,7 @@ export function householdPairing({
     ownDevice:Object.fromEntries(Object.entries(ownDevice).map(([key,value])=>[key,typeof value!=='function'?value:
       (runtime.authority?.installedSet?.paired&&['history','resume','publish','publishPreparedSet','recoverPreparedSet','installEstablished'].includes(key)||
        runtime.authority?.installedSet&&!runtime.authority.installedSet.paired&&['request','propose','inspect','confirm','accept','resume','history','prepareSet','publishPreparedSet','recoverPreparedSet','prepareEstablishedOffer','verifyEstablishedOffer','installEstablished'].includes(key))?active(value):legacy(value)])),
-    readmission:readmission&&Object.fromEntries(Object.entries(readmission).map(([name,method])=>[name,legacy(method)])),
+    readmission:readmission&&Object.fromEntries(Object.entries(readmission).map(([name,method])=>[name,active(method)])),
     revocation:Object.fromEntries(Object.entries(revocation).map(([name,method])=>[name,legacy((first,...args)=>{
       if((first?.proposal??first)?.item?.event?.kind==='recoverDevice')throw Error('INVALID_REVOCATION');
       return method(first,...args);

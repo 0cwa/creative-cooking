@@ -14,13 +14,13 @@ const equal=(a,b)=>JSON.stringify(canon(a))===JSON.stringify(canon(b));
 const digest=async(p,k,v)=>{const r=await p.hash(domain(k,canon(v)));if(!(r instanceof Uint8Array)||r.length!==32)throw Error('INVALID_PROOF');return hex(r)};
 /** Verify a locally retained public chain without requiring historical snapshots.
  * The caller must separately establish that this selected head was preaccepted. */
-export async function verifyPublicParent(storage,scope,pin,provider){
+export async function verifyPublicParent(storage,scope,pin,provider,{publicRotation=false}={}){
  const sc=structuredClone(scope),raw=await storage.readPairingAuthority(sc);
  if(!raw.ok||!raw.value||!equal(raw.value.scope,sc))throw Error('INVALID_AUTHORITY');
  let state;try{state=JSON.parse(dec.decode(raw.value.authorityState))}catch{throw Error('INVALID_AUTHORITY')}
  if(hex(raw.value.authorityState)!==hex(enc.encode(JSON.stringify(canon(state))))||raw.value.acceptedParent!==state.activeHead||raw.value.authorizationSnapshot!==await digest(provider,'authority-state',state)||state.root?.householdId!==sc.id)throw Error('INVALID_AUTHORITY');
- const verified=await verifyAuthority(state,pin,provider);
- return {record:structuredClone(raw.value),state,nodes:verified.nodes};
+ const verified=await verifyAuthority(state,pin,provider,{publicRotation});
+ return {...verified,record:structuredClone(raw.value)};
 }
 /**
  * Validate a received v2 projection against independently accepted local

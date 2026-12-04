@@ -7,16 +7,16 @@ import {sealDeviceCopy,openDeviceCopy} from './personal-copy.mjs';
 const fileDomain='draft-rotation-document-set-file-v1';
 
 async function context(options,recipientId) {
- const {sodium,provider,pin,parent,item,grant,manifest,recipientBindings}=options;
+ const {sodium,provider,pin,parent,item,grant,manifest}=options;
  const checked=await verifyDraftRotationGrant({...options,requireQuorum:true});
  const senderId=item.event.authorDeviceId, index=grant.recipients.indexOf(recipientId), senderIndex=grant.recipients.indexOf(senderId);
  if(index<0 || senderIndex<0 || index===senderIndex) throw Error('INVALID_RECIPIENT');
- const sender=parent.devices.find(d=>d.active && d.deviceId===senderId), recipient=parent.devices.find(d=>d.active && d.deviceId===recipientId);
- if(!sender || !recipient) throw Error('INVALID_RECIPIENT');
- const senderBinding=recipientBindings[senderIndex], recipientBinding=recipientBindings[index];
+ const sender=item.event.subject.devices.find(d=>d.deviceId===senderId);
+ const recipient=item.event.subject.devices.find(d=>d.deviceId===recipientId);
+ if(!sender||!recipient)throw Error('INVALID_RECIPIENT');
  const binding={scope:parent.householdId,pin,parentHead:parent.head,manifestHash:checked.manifestHash,grantHash:checked.grantHash,
-  successorHead:checked.eventHash,sender:senderId,senderSigningKey:sender.signingKeyRef,senderWrappingKey:senderBinding.wrappingKey,
-  recipient:recipientId,recipientSigningKey:recipient.signingKeyRef,recipientWrappingKey:recipientBinding.wrappingKey,packageRef:grant.packageRefs[index]};
+  successorHead:checked.eventHash,sender:senderId,senderSigningKey:sender.signingKeyRef,senderWrappingKey:sender.wrappingKeyRef,
+  recipient:recipientId,recipientSigningKey:recipient.signingKeyRef,recipientWrappingKey:recipient.wrappingKeyRef,packageRef:grant.packageRefs[index]};
  const hash=await digest(provider,'draft-rotation-file-binding-v1',binding);
  const contexts=manifest.entries.map(entry=>({version:1,transcriptHash:hash,releaseId:binding.packageRef,scopeKind:'household',scopeId:parent.householdId,
   purpose:'draft-rotation-document',epochId:manifest.newEpochId,generation:manifest.newGeneration,senderDevice:senderId,

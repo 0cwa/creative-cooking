@@ -1,6 +1,5 @@
 import {validPairingScope} from '../contracts/pairing.ts';
 import sodium from 'libsodium-wrappers';
-import {discoverSelectedAdultRemoval,discoverSelectedDraftRotation} from './adult-removal-discovery.mjs';
 import {joinedHouseholdAuthority} from './joined-household-authority.mjs';
 import {openSequences} from './sequences.web.ts';
 
@@ -22,11 +21,12 @@ async function joinedSequences({name,storage,scope,pin,pins,provider,deviceId,op
  const locks=globalThis.navigator?.locks;if(!locks)throw Error('LOCK_UNAVAILABLE');
  return locks.request(`creative-cooking/joined-sequences/v1/${name}`,{mode:'exclusive'},async()=>{
   const found=await storage.householdRecipient.find(scope.id,operationId);if(!found.ok)throw Error('INVALID_ADMISSION');
-  if(mode!=='open'){const current=await storage.readPairingAuthority(scope);if(!current.ok||(await discoverSelectedAdultRemoval(current.value,provider)||await discoverSelectedDraftRotation(current.value,provider)))throw Error('INVALID_ADMISSION');}
   const verified=mode==='prepare'&&found.value?null:
    await joinedHouseholdAuthority({storage,scope,pin,pins,provider,sodium,deviceId,operationId,confirmedParent,legacy:found.value,paired,allowActivatedPolicy:mode==='open',allowAdultRemoval:mode==='open',allowDraftRotation:mode==='open'});
   if(mode!=='prepare'&&!verified)throw Error('MISSING_ADMISSION');
-  const readOnly=!!(verified?.activatedPolicy||verified?.adultRemoval||verified?.draftRotation);
+  const draftRotation=verified && 'draftRotation' in verified && verified.draftRotation;
+  const recovered=verified && 'recovered' in verified && verified.recovered;
+  const readOnly=!!(verified?.activatedPolicy||verified?.adultRemoval||draftRotation&&!recovered);
   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
    const q=indexedDB.open(`${name}-joined`,1);
    q.onupgradeneeded=()=>{
@@ -69,7 +69,7 @@ async function joinedSequences({name,storage,scope,pin,pins,provider,deviceId,op
    const boundName=enrollment?.version===2&&enrollment.sequenceName===sequenceName&&
     (anchored||unannotated||!pairedEnrollment&&savedBinding===undefined);
    const activeBound=boundName&&anchored&&enrollment.stage==='active';
-   const activeLegacyRemoval=(verified?.adultRemoval||verified?.draftRotation)&&legacyName&&enrollment.stage==='active';
+   const activeLegacyRemoval=(verified?.adultRemoval||draftRotation)&&legacyName&&enrollment.stage==='active';
    if(readOnly&&!activeBound&&!activeLegacyRemoval)throw Error('MISSING_ENROLLMENT');
    if(!(boundName||legacyName)||!['pending','active'].includes(enrollment.stage)||enrollment.scopeId!==scope.id||enrollment.pin!==pin||enrollment.deviceId!==deviceId||enrollment.operationId!==operationId)throw Error('ENROLLMENT_CONFLICT');
    if(mode==='prepare'){

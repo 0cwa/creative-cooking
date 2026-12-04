@@ -28,6 +28,27 @@ export async function preparePolicyProjection({runtime,service,provider,seedId,p
  const projected=projectCurrentSeed({LoroDoc:runtime.LoroDoc,source:selectedSource?.bytes??doc.export({mode:'snapshot'}),seedId,peerId,includeLocalMapping:true,schemaVersion:version===4?4:1,omittedRecipeIds,childRecipeIngredients}),verify=createSourceVerifier({runtime,service,context,allowIncomplete:version>=3,selectedDocument:selectedSource&&runtime.recipeId!==null?doc:null,selectedSeedEffects});
  return assemblePolicyProjection({scope:runtime.scope,revision,projected,verify,service,context,provider,version});
 }
+/** Reproject an authenticated rotation seed before its document has local edits. */
+export function prepareRetainedPolicyProjection({runtime,captured,member,provider,seedId,peerId,omittedRecipeIds,childRecipeIngredients}){
+ const {seed:previous,policyBundle}=member;
+ if(!captured.bytes||captured.revision!==0||!equal(Array.from(previous.snapshot),Array.from(captured.bytes)))throw Error('SOURCE_PROVENANCE_REQUIRED');
+ const projected=projectCurrentSeed({LoroDoc:runtime.LoroDoc,source:captured.bytes,seedId,peerId,includeLocalMapping:true,
+  schemaVersion:4,omittedRecipeIds,childRecipeIngredients});
+ const effects=new Map((policyBundle?.entries??[]).map(entry=>[entry.effectId,entry]));
+ const policies=new Map((policyBundle?.policies??[]).map(record=>[record.policyHash,record]));
+ const verify=effectId=>{
+  const effect=effects.get(effectId);
+  if(!effect)throw Error('SOURCE_PROVENANCE_REQUIRED');
+  return {policies:effect.policyHashes,incomplete:effect.incomplete};
+ };
+ const service={validateStored:id=>{
+  const record=policies.get(id);
+  if(!record)throw Error('SOURCE_PROVENANCE_REQUIRED');
+  return record;
+ }};
+ return assemblePolicyProjection({scope:runtime.scope,revision:captured.revision,projected,verify,service,provider,version:4});
+}
+
 /** Assemble a bundle from the caller's authenticated mapping and proof lookup. */
 export async function assemblePolicyProjection({scope,revision,projected,verify,service,context,provider,version}){
  const {seedId,peerId}=projected,policies=new Map(),entries=[];
@@ -36,9 +57,9 @@ export async function assemblePolicyProjection({scope,revision,projected,verify,
 }
 /** Validates signed acceptance artifacts against the independently pinned parent
  * authority. Grant/manifest binding and atomic installation are still separate. */
-export async function verifyPolicyProjection({provider,pin,state,seed,bundle,expectedBundleHash,expectedSourceHead,expectedSourceDocument,expectedSourceRevision,LoroDoc,selectedRecipeId,allowEmpty=false}){
+export async function verifyPolicyProjection({provider,pin,state,seed,bundle,expectedBundleHash,expectedSourceHead,expectedSourceDocument,expectedSourceRevision,LoroDoc,selectedRecipeId,allowEmpty=false,publicRotation=false}){
  seed=structuredClone(seed);bundle=structuredClone(bundle);state=structuredClone(state);if(!bundle||Object.keys(bundle).sort().join(',')!=='entries,peerId,policies,scopeId,seedId,snapshotHash,sourceDocumentId,sourceHead,sourceRevision,version'||![2,3,4].includes(bundle.version)||bundle.sourceHead!==expectedSourceHead||bundle.sourceDocumentId!==expectedSourceDocument||bundle.sourceRevision!==expectedSourceRevision||!Number.isSafeInteger(bundle.sourceRevision)||bundle.sourceRevision<0||!Array.isArray(bundle.entries)||bundle.entries.length>256||!Array.isArray(bundle.policies)||bundle.policies.length>64||await hash(provider,'projection-policy-bundle',bundle)!==expectedBundleHash)throw Error('INVALID_PROOF');
- const authority=await verifyAuthority(state,pin,provider),parent=authority.nodes.get(bundle.sourceHead);if(!parent||parent.householdId!==bundle.scopeId)throw Error('INVALID_AUTHORITY');
+ const authority=await verifyAuthority(state,pin,provider,{publicRotation}),parent=authority.nodes.get(bundle.sourceHead);if(!parent||parent.householdId!==bundle.scopeId)throw Error('INVALID_AUTHORITY');
  const sourceDocument=selectedRecipeId===undefined?parent.runtime.documentId:await recipeDocumentId({
    scopeId:parent.householdId,branchHead:parent.head,documentId:parent.runtime.documentId,
    documentGeneration:parent.generation,epochId:parent.epochId,

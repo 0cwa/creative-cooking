@@ -3,7 +3,7 @@ import {isPolicyDocumentId,validateSuccessor} from '../authority/validator.mjs';
 import {authorityBytes} from '../authority/chain.mjs';
 import {verifyCurrentSeed,projectCurrentSeed} from '../compromise/current-seed.mjs';
 import {MAX_SELECTED_CHILDREN,MAX_SELECTED_SET_BYTES,MAX_SELECTED_SOURCE_BYTES} from '../contracts/runtime-storage.ts';
-import {preparePolicyProjection,verifyPolicyProjection} from '../disclosure/policy-seed.mjs';
+import {preparePolicyProjection,prepareRetainedPolicyProjection,verifyPolicyProjection} from '../disclosure/policy-seed.mjs';
 import {isRecipeDocumentId,recipeDocumentId} from '../domain/recipe-document.mjs';
 import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
 import {observeSelectedSourceSet,selectedSourceHash,verifySelectedSourceSet} from './selected-sources.mjs';
@@ -97,13 +97,14 @@ async function checkOrderedDocumentSetManifest({pin,parent,item,eventHash,manife
 // Draft rotation proposals use the same bounded ordered set rules, but are not
 // accepted by authority replay or any of the adult-removal release paths.
 export async function checkDraftRotationSetEntries(args) {
-  return checkOrderedDocumentSetManifest({...args,format:7,hashField:'revocationEventHash'});
+  return checkOrderedDocumentSetManifest({...args,format:args.item.event.kind==='recoverDevice'?8:7,hashField:'revocationEventHash'});
 }
 
 /** The legacy public authority bundle includes earlier manifests verbatim. */
 export function requirePublicRecipeHistory(state,liveRecipeIds) {
-  for(const {admission} of state.events) {
-    if(admission?.manifest?.version===5&&admission.manifest.entries.some(({recipeId})=>
+  for(const {admission,rotation} of state.events) {
+    const manifest=admission?.manifest?.version===5?admission.manifest:([7,8].includes(rotation?.manifest?.version)?rotation.manifest:null);
+    if(manifest?.entries.some(({recipeId})=>
       recipeId!==null&&!liveRecipeIds.has(recipeId))) throw Error('REMOVED_RECIPE_HISTORY');
   }
 }
@@ -114,7 +115,7 @@ async function digestManifest(provider,manifest) {
 
 // Project only captured, authenticated documents. Target recipe IDs depend on the
 // eventual authority event and are deliberately not derived here.
-async function projectCapturedSet({runtime,service,provider,sources,source,allocateSeed}) {
+async function projectCapturedSet({runtime,service,provider,sources,source,allocateSeed,retainedMembers}) {
   const entries=[],documents=[],removed=[];
   const omittedRecipeIds=new Set();
   const childRecipeIngredients=new Map();
@@ -143,11 +144,13 @@ async function projectCapturedSet({runtime,service,provider,sources,source,alloc
     if (!allocation) throw Error('SOURCE_CHANGED');
     const {seedId,peerId}=allocation;
     if (!validSeedId(seedId) || !validPeerId(peerId)) throw Error('INVALID_SEED');
+    const member=retainedMembers?.find(member=>member.recipeId===recipeId);
+    const recipeOptions=recipeId===null?{omittedRecipeIds,childRecipeIngredients}:{};
     const {seed,bundle, bundleHash}=captured.bytes===null ? {
       seed:projectCurrentSeed({LoroDoc:runtime.LoroDoc,source:new runtime.LoroDoc().export({mode:'snapshot'}),
         seedId,peerId,schemaVersion:4}),bundle:null,bundleHash:null,
-    } : await preparePolicyProjection({runtime:captured.runtime,service,provider,seedId,peerId,version:4,selectedSource:captured,
-      ...(recipeId===null?{omittedRecipeIds,childRecipeIngredients}:{})});
+    } : member?await prepareRetainedPolicyProjection({runtime:captured.runtime,captured,member,provider,seedId,peerId,...recipeOptions}):
+      await preparePolicyProjection({runtime:captured.runtime,service,provider,seedId,peerId,version:4,selectedSource:captured,...recipeOptions});
     projectedBytes+=seed.snapshot.length;
     if (projectedBytes>MAX_SELECTED_SET_BYTES) throw Error('TOO_LARGE');
     entries.push({recipeId,sourceDocumentId:captured.runtime.scope.documentId,sourceRevision:captured.revision,
@@ -196,12 +199,12 @@ export async function prepareCurrentDocumentSet({runtime,service,item,allocateSe
 /** Capture current cooking values for adult removal only. This is unsigned
  * preparation, not an authorization, publication, or suspect-device recovery.
  * The caller must recheck source before use and derive child IDs after signing. */
-export async function prepareAdultRemovalProjection({runtime,service,destination,allocateSeed}) {
+export async function prepareAdultRemovalProjection({runtime,service,destination,allocateSeed,publicRotation=false}) {
   destination=structuredClone(destination);
   const {provider,rootPin:pin}=runtime.authority;
-  const {sources,signed,guard}=await observeSelectedSourceSet(runtime);
+  const {sources,signed,guard}=await observeSelectedSourceSet(runtime,{publicRotation});
   const {selected:parent,nodes}=await verifySelectedSourceSet({storage:runtime.storage,
-    scope:guard.expectedAuthority.scope,pin,provider,signed});
+    scope:guard.expectedAuthority.scope,pin,provider,signed,publicRotation});
   if (!exact(destination,['parentHead','documentId','epochId','generation']) ||
     destination.parentHead!==parent.head || !validId(destination.documentId) ||
     !validId(destination.epochId) || !validRevision(destination.generation) ||
@@ -210,7 +213,8 @@ export async function prepareAdultRemovalProjection({runtime,service,destination
       node.epochId===destination.epochId || node.runtime.documentId===destination.documentId)) {
     throw Error('INVALID_DOCUMENT_SET');
   }
-  const projected=await projectCapturedSet({runtime,service,provider,sources,source:signed.manifest,allocateSeed});
+  const projected=await projectCapturedSet({runtime,service,provider,sources,source:signed.manifest,allocateSeed,
+    retainedMembers:publicRotation&&runtime.authority.draftRotation?(await runtime.authorization()).members:undefined});
   const unchanged=await runtime.storage.checkSelectedHouseholdSources(guard);
   if (!unchanged.ok) throw Error(unchanged.error.code);
   return {destination:structuredClone(destination),source:guard,sourceManifest:signed.manifest,...projected};
@@ -238,19 +242,19 @@ export async function verifyAdultRemovalDocumentSet({pin,parent,nodes,state,prov
 }
 
 /** Prepare a public complete-set proposal from authenticated current sources. */
-export async function prepareAdultRemovalDocumentSet({runtime,service,item,allocateSeed}) {
+export async function prepareAdultRemovalDocumentSet({runtime,service,item,allocateSeed,recovery=false}) {
   item=structuredClone(item);
   const {provider,rootPin:pin}=runtime.authority;
   const subject=item?.event?.subject;
   const destination={parentHead:item?.event?.parentHead,documentId:subject?.documentId,
     epochId:subject?.newEpochId,generation:subject?.newGeneration};
-  const captured=await prepareAdultRemovalProjection({runtime,service,destination,allocateSeed});
-  const {record,state,nodes}=await verifyPublicParent(runtime.storage,captured.source.expectedAuthority.scope,pin,provider);
+  const captured=await prepareAdultRemovalProjection({runtime,service,destination,allocateSeed,publicRotation:recovery});
+  const {record,state,nodes}=await verifyPublicParent(runtime.storage,captured.source.expectedAuthority.scope,pin,provider,{publicRotation:recovery});
   const parent=nodes.get(state.activeHead);
   if (!parent || parent.head!==destination.parentHead || record.authorizationSnapshot!==captured.sourceManifest.authorizationSnapshot) throw Error('SOURCE_CHANGED');
-  if (!exact(item,['event','authorSignature','approvals']) || item.event?.version!==2 || item.event.kind!=='removeAdult') throw Error('INVALID_REMOVAL');
+  if (!exact(item,['event','authorSignature','approvals']) || item.event?.version!==2 || item.event.kind!==(recovery?'recoverDevice':'removeAdult')) throw Error('INVALID_REMOVAL');
   const checked=await validateSuccessor(parent,item.event,item.authorSignature,item.approvals,provider);
-  if (!['QUORUM_REQUIRED','ROTATION_DISTRIBUTION_REQUIRED'].includes(checked.reason)) throw Error(checked.reason ?? 'INVALID_REMOVAL');
+  if (!['QUORUM_REQUIRED',recovery?'RECOVERY_DISTRIBUTION_REQUIRED':'ROTATION_DISTRIBUTION_REQUIRED'].includes(checked.reason)) throw Error(checked.reason ?? 'INVALID_REMOVAL');
   newRoot(parent,item.event,nodes);
   const target=documentScope(parent,subject.documentId,checked.eventHash,subject.newEpochId,subject.newGeneration);
   const source=captured.sourceManifest;
@@ -267,7 +271,16 @@ export async function prepareAdultRemovalDocumentSet({runtime,service,item,alloc
     manifest.entries.push({...sourceEntry,documentId,seedId,peerId,snapshotHash,policyBundleHash});
     documents.push({documentId,...captured.documents[index]});
   }
-  const result=await verifyAdultRemovalDocumentSet({pin,parent,nodes,state,provider,item,manifest,documents,LoroDoc:runtime.LoroDoc});
+  if(recovery){
+    manifest.version=8;
+    manifest.revocationEventHash=manifest.removalEventHash;
+    delete manifest.removalEventHash;
+    requirePublicRecipeHistory(state,new Set(manifest.entries.slice(1).map(entry=>entry.recipeId)));
+    await checkDraftRotationSetEntries({pin,parent,item,eventHash:checked.eventHash,manifest,provider});
+    await verifyDocuments({manifest,documents,provider,pin,state,LoroDoc:runtime.LoroDoc});
+  }
+  const result=recovery?{manifestHash:await selectedSourceHash(provider,'draft-rotation-set-manifest-v1',manifest)}:
+    await verifyAdultRemovalDocumentSet({pin,parent,nodes,state,provider,item,manifest,documents,LoroDoc:runtime.LoroDoc});
   const unchanged=await runtime.storage.checkSelectedHouseholdSources(captured.source);
   if (!unchanged.ok) throw Error(unchanged.error.code);
   return {manifest,documents,source:captured.source,...result};
@@ -335,7 +348,7 @@ export async function verifyDocuments({manifest,documents,provider,pin,state,Lor
     await verifyPolicyProjection({provider,pin,state,seed,bundle:policyBundle,
       expectedBundleHash:entry.policyBundleHash,expectedSourceHead:manifest.parentHead,
       expectedSourceDocument:entry.sourceDocumentId,expectedSourceRevision:entry.sourceRevision,LoroDoc,
-      selectedRecipeId:entry.recipeId??undefined,allowEmpty:true});
+      selectedRecipeId:entry.recipeId??undefined,allowEmpty:true,publicRotation:manifest.version===8});
   }
 }
 

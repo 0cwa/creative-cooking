@@ -1,13 +1,24 @@
 import {readAuthority,snapshotId,verifyAuthority} from '../authority/chain.mjs';
+import {verifyPublicDraftRotationParent} from '../compromise/draft-rotation-successor.mjs';
 import {domain} from '../authority/validator.mjs';
 import {requirePublicRecipeHistory} from '../projection/current-document-set.mjs';
+import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
 import {observeSelectedSourceSet} from '../projection/selected-sources.mjs';
 const enc=new TextEncoder(),hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 /** Public authority proof only. A recipient must verify the root and selected
  * head independently; this bundle never grants a key or admits a device. */
 export async function exportHouseholdParent({storage,scope,pin,provider,runtime}){
- const sc=structuredClone(scope),authority=await readAuthority(storage,sc,pin,provider);
+ const sc=structuredClone(scope);
+ if(runtime?.authority?.draftRotation){
+  const authorized=await runtime.authorize();
+  const {record,state}=await verifyPublicParent(storage,sc,pin,provider,{publicRotation:true});
+  if(authorized.record.acceptedParent!==record.acceptedParent||authorized.record.authorizationSnapshot!==record.authorizationSnapshot)throw Error('STALE_AUTHORITY');
+  const bundle={version:1,scope:sc,rootPin:pin,selectedHead:record.acceptedParent,state};
+  await verifyHouseholdParentRecord({provider,bundle,confirmedRootPin:pin,confirmedSelectedHead:record.acceptedParent,explicit:true});
+  return bundle;
+ }
+ const authority=await readAuthority(storage,sc,pin,provider);
  if(authority.state.events.some(({admission})=>admission?.manifest?.version===5&&admission.manifest.entries.length>1)){
   if(runtime?.storage!==storage||runtime.authority?.rootPin!==pin)throw Error('INVALID_AUTHORITY');
   const {sources,guard}=await observeSelectedSourceSet(runtime);
@@ -26,6 +37,15 @@ export async function exportHouseholdParent({storage,scope,pin,provider,runtime}
 /** Verify a public parent against both independently confirmed pins. */
 export async function verifyHouseholdParentRecord({provider,bundle,confirmedRootPin,confirmedSelectedHead,explicit}){
  const input=structuredClone(bundle);if(explicit!==true||!input||Object.keys(input).sort().join(',')!=='rootPin,scope,selectedHead,state,version'||input.version!==1||input.scope?.kind!=='household'||!input.scope.id||typeof confirmedRootPin!=='string'||typeof confirmedSelectedHead!=='string'||input.rootPin!==confirmedRootPin||input.selectedHead!==confirmedSelectedHead||input.state?.activeHead!==confirmedSelectedHead||input.state?.root?.householdId!==input.scope.id)throw Error('CONFIRMATION_REQUIRED');
+ const draft=input.state.events?.at(-1)?.rotation;
+ if(draft?.manifest?.version===7&&draft.grant?.eventHash===confirmedSelectedHead){
+  const {events,selections}=input.state;
+  const parentState={...input.state,events:events.slice(0,-1),selections:selections.slice(0,-1),activeHead:draft.manifest.parentHead};
+  const {rotation,...item}=events.at(-1),{grant,manifest,recipientBindings}=rotation;
+  const verified=await verifyPublicDraftRotationParent({proof:{version:1,scope:input.scope,item,grant,manifest,recipientBindings,parentState,selectedState:input.state},
+   confirmedRootPin,confirmedParentHead:parentState.activeHead,confirmedSelectedHead,provider,allowRecipientHistory:true});
+  return {...verified.record,revision:0};
+ }
  await verifyAuthority(input.state,confirmedRootPin,provider);const bytes=enc.encode(JSON.stringify(canonical(input.state))),hash=await provider.hash(domain('authority-state',canonical(input.state)));if(!(hash instanceof Uint8Array)||hash.length!==32)throw Error('INVALID_AUTHORITY');
  return {scope:input.scope,revision:0,acceptedParent:confirmedSelectedHead,authorizationSnapshot:hex(hash),authorityState:bytes};
 }
