@@ -111,18 +111,20 @@ async function openLockedWorkspace(name:string,create:boolean,initialPolicy:Retu
   const returnedPolicy=!selected?originalHouse.returnedPolicy:undefined;
   const adultRemoval=selected?.adultRemoval??(!selected?originalHouse.adultRemoval:undefined);
   const draftRotation=selected?.draftRotation??(!selected?originalHouse.draftRotation:undefined);
-  const readOnlyPolicy=activatedPolicy||returnedPolicy||adultRemoval||draftRotation;
+  const readOnlyPolicy=activatedPolicy||returnedPolicy||adultRemoval;
+  const restrictedAuthority=readOnlyPolicy||draftRotation;
   const householdRuntime=await openWorkspaceHouseholdRuntime({storage:db.storage,resolved:house,installedSet,activatedPolicy,returnedPolicy,adultRemoval,draftRotation,
    pin:activePin,provider,sodium,keys,signing:{...signing,publicKey:signingRef},wrapping,LoroDoc,decodeImportBlobMeta});
   const disclosure=disclosureService({storage:db.storage,scope:activeScope,rootPin:activePin,provider,deviceId:r.device,
-   installedSet:installedSet?{...installedSet,sodium,LoroDoc}:null});
-  const originalRecipeDocuments=!selected&&!installedSet&&!readOnlyPolicy;
+   installedSet:installedSet?{...installedSet,sodium,LoroDoc}:null,
+   draftRotation:draftRotation?{...householdRuntime.authority.draftRotation.options,LoroDoc}:undefined});
+  const originalRecipeDocuments=!selected&&!installedSet&&!restrictedAuthority;
   const shoppingRecipeCopies=!!installedSet||originalRecipeDocuments;
   const cooking=cookingFiles({runtime:householdRuntime,service:disclosure,
-   recipeCatalogVersion:installedSet||originalRecipeDocuments?1:null,allowRecipeSources:shoppingRecipeCopies});
+   recipeCatalogVersion:installedSet||draftRotation||originalRecipeDocuments?1:null,allowRecipeSources:shoppingRecipeCopies});
   const selectedId=selected?.scope.id??null;
   const direct=!readOnlyPolicy&&typeof globalThis.RTCPeerConnection==='function'?cookingDirect({runtime:householdRuntime,provider,cooking,assertSelected:()=>selection.assertCurrent(selectedId),withSelected:(use:()=>Promise<unknown>)=>selection.withCurrent(selectedId,use)}):null;
-  const bootstrapPolicy=readOnlyPolicy?{needsSetup:false,needsRenewal:false}:await bootstrapDisclosurePolicy(db.storage,activeScope.id,disclosure);
+  const bootstrapPolicy=restrictedAuthority?{needsSetup:false,needsRenewal:!!draftRotation}:await bootstrapDisclosurePolicy(db.storage,activeScope.id,disclosure);
   ceremonyStore=await openSessionStore(`${name}-household-ceremonies`);
   const recovery=workspaceRecovery({sodium,keys,run:db.recoveryTransaction,storage:db.storage,master,masterId:'workspace-master',scopeId:selectedPersonal.scopeId,deviceId:r.device,pin:selectedPersonal.pin,provider});
   const recoveryImport=workspaceRecoveryImport({sodium,keys,run:db.recoveryTransaction,storage:db.storage,master,masterId:'workspace-master',
@@ -145,12 +147,12 @@ async function openLockedWorkspace(name:string,create:boolean,initialPolicy:Retu
   const withCurrent = <T,>(use:(revision:number)=>Promise<T>)=>selection.withCurrent(selectedId,use);
   const workspaceSequences={reserve:(scopeId:string,operationId:string)=>{
    if(scopeId===selectedPersonal.scopeId)return sequences!.reserve(r.personal,operationId);
-   if(adultRemoval||draftRotation)throw Error('READ_ONLY_WORKSPACE');
+   if(adultRemoval)throw Error('READ_ONLY_WORKSPACE');
    return selected&&scopeId===activeScope.id?joinedSequences.reserve(scopeId,operationId):sequences!.reserve(scopeId,operationId);
   }};
   const policyBranches=await bindPolicyBranches({runtime:householdRuntime,keys,service:disclosure,sodium,withCurrent,eligible:!selected&&!installedSet&&!returnedPolicy&&!adultRemoval&&!draftRotation,activated:!!activatedPolicy});
-  const installedRecipeIds=installedSet||readOnlyPolicy?house.members.flatMap((member:{recipeId:string|null})=>member.recipeId===null?[]:[member.recipeId]):undefined;
+  const installedRecipeIds=installedSet||restrictedAuthority?house.members.flatMap((member:{recipeId:string|null})=>member.recipeId===null?[]:[member.recipeId]):undefined;
   const householdContent=bindHouseholdContent({runtime:householdRuntime,withCurrent,sequences:workspaceSequences,disclosure,originalRecipeDocuments,shoppingRecipeCopies});
-  return {policyBranches,recovery,recoveryImport,guardians,personalRotation:rotatePersonal,personalPairing:pairPersonal,householdPairing:readOnlyPolicy?readOnlyPairing(householdPairing,adultRemoval,draftRotation):householdPairing,householdCompromise:(readOnlyPolicy?unavailableInReadOnly:(x:any)=>x)(householdCompromise({runtime:householdRuntime,withCurrent})),householdLocalTrust:(readOnlyPolicy?unavailableInReadOnly:(x:any)=>x)(householdLocalTrust({runtime:householdRuntime,withCurrent})),authorizeHousehold:()=>selection.withCurrent(selectedId,()=>householdRuntime.authorize()),cookingFiles:readOnlyPolicy?unavailableInReadOnly(cooking):cooking,direct,household:householdRuntime,personal:runtime(personal,'personal',selectedPersonal.pin),disclosure:readOnlyPolicy?unavailableInReadOnly(disclosure):disclosure,disclosureProvider:provider,readOnly:!!readOnlyPolicy,adultRemovalAccess:adultRemovalWorkspaceAccess({adultRemoval,readOnly:!!readOnlyPolicy,installedSet}),draftRotationAccess:adultRemovalWorkspaceAccess({adultRemoval:draftRotation,readOnly:!!readOnlyPolicy,installedSet}),needsDisclosureSetup:!selected&&bootstrapPolicy.needsSetup,needsDisclosureRenewal:bootstrapPolicy.needsRenewal||!!selected&&bootstrapPolicy.needsSetup,deviceId:r.device,wrappingPublicKey:sodium.to_hex(wrappingPublicKey),sequences:workspaceSequences,householdContent,installedRecipeIds,close:()=>{joinedSequences?.close();householdPins?.close();ceremonyStore?.close();for(const store of guardianTrustStores)store.close();sequences?.close();db.close();master.close();meta.close()}};
+  return {policyBranches,recovery,recoveryImport,guardians,personalRotation:rotatePersonal,personalPairing:pairPersonal,householdPairing:restrictedAuthority?readOnlyPairing(householdPairing,adultRemoval,draftRotation):householdPairing,householdCompromise:(restrictedAuthority?unavailableInReadOnly:(x:any)=>x)(householdCompromise({runtime:householdRuntime,withCurrent})),householdLocalTrust:(restrictedAuthority?unavailableInReadOnly:(x:any)=>x)(householdLocalTrust({runtime:householdRuntime,withCurrent})),authorizeHousehold:()=>selection.withCurrent(selectedId,()=>householdRuntime.authorize()),cookingFiles:readOnlyPolicy?unavailableInReadOnly(cooking):cooking,direct,household:householdRuntime,personal:runtime(personal,'personal',selectedPersonal.pin),disclosure:restrictedAuthority?unavailableInReadOnly(disclosure):disclosure,disclosureProvider:provider,readOnly:!!readOnlyPolicy,adultRemovalAccess:adultRemovalWorkspaceAccess({adultRemoval,readOnly:!!restrictedAuthority,installedSet}),draftRotationAccess:adultRemovalWorkspaceAccess({adultRemoval:draftRotation,readOnly:!!restrictedAuthority,installedSet}),needsDisclosureSetup:!selected&&bootstrapPolicy.needsSetup,needsDisclosureRenewal:bootstrapPolicy.needsRenewal||!!selected&&bootstrapPolicy.needsSetup,deviceId:r.device,wrappingPublicKey:sodium.to_hex(wrappingPublicKey),sequences:workspaceSequences,householdContent,installedRecipeIds,close:()=>{joinedSequences?.close();householdPins?.close();ceremonyStore?.close();for(const store of guardianTrustStores)store.close();sequences?.close();db.close();master.close();meta.close()}};
  } catch(error) {joinedSequences?.close();householdPins?.close();ceremonyStore?.close();sequences?.close();db.close();master.close();meta.close();throw error}
 }

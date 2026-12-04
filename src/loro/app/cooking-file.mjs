@@ -18,7 +18,7 @@ export function cookingFiles({runtime,service,recipeCatalogVersion=/** @type {1|
  const outbound=async members=>must(await runtime.storage.listOutboundObjects(scopeId)).filter(row=>
   onBranch(row)&&(recipeCatalogVersion===1&&!members||onRoute(JSON.parse(decoder.decode(row.bytes)).header,members)));
  async function authorizedMembers(includeCreated=true){
-  if(runtime.authority?.installedSet){
+  if(runtime.authority?.installedSet||runtime.authority?.draftRotation){
    const {members}=await runtime.authorization();
    if(!delivery||!includeCreated)return members;
    const {entries}=await openSelectedRecipeCatalog(runtime);
