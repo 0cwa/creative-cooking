@@ -179,7 +179,7 @@ export function householdTransfer({name,sodium,storage,master,provider,sessionSt
   if(fresh){const opened=await finalizeJoinedSequences(joined);opened.sequences.close();}
   return {...result,scope:sc};
  }
- async function installRecipeRecovery({scope:sc,proposal,bytes,fresh,adultId:recoveringAdultId,sourceRevision,parentSnapshot,eventHash,grantHash,recoveryRequest}){
+ async function installRecipeRecovery({scope:sc,proposal,bytes,fresh,adultId:recoveringAdultId,sourceRevision,parentSnapshot,eventHash,grantHash,recoveryRequest,recoveryRegistration}){
   const confirmed=fresh?(await keys.list()).find(value=>same(value.scope,sc)):{pin,scope:ownScope};
   if(!confirmed||!same(confirmed.scope,sc)||fresh&&confirmed.head!==proposal.item.event.parentHead)throw Error('CONFIRMATION_REQUIRED');
   const release=decodeDraftRotationRelease(checkedBytes(bytes));
@@ -197,7 +197,7 @@ export function householdTransfer({name,sodium,storage,master,provider,sessionSt
    storage,scope:sc,pin:confirmed.pin,provider,sodium,LoroDoc,keys:localKeys,release,
    recipientDeviceId:deviceId,recipientAdultId:fresh?recoveringAdultId:adultId,wrappingSecret,
    signSelection:body=>sodium.crypto_sign_detached(body,signingSecret),
-   confirmedHead:eventHash,confirmedGrantHash:grantHash,expectedRevision:expected.revision,expectedSnapshot:parentSnapshot,recoveryRequest,
+   confirmedHead:eventHash,confirmedGrantHash:grantHash,expectedRevision:expected.revision,expectedSnapshot:parentSnapshot,recoveryRequest,recoveryRegistration,
    prepareEnrollment:fresh?()=>prepareJoinedSequences(joined):undefined
   }));
   if(fresh){const finalized=await finalizeJoinedSequences(joined);finalized.sequences.close();}

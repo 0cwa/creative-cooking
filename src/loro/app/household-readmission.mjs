@@ -7,7 +7,7 @@ import {releaseDraftRotation,reopenDraftRotationSponsor} from '../compromise/rel
 import {encodeDraftRotationRelease} from '../pairing/draft-rotation-wire.mjs';
 import {admissionThreshold,domain} from '../authority/validator.mjs';
 import {recoverySenderKeyBytes,verifyRecoveryProof} from '../compromise/recovery-proof.mjs';
-import {digest,exact,hex,same,verifyRevocation,verifySignature} from '../compromise/revocation.mjs';
+import {digest,exact,grantBody,hex,same,verifyRevocation,verifySignature} from '../compromise/revocation.mjs';
 import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
 import {answerRecoveryChallenge,checkRecoveryReadmission,continuityBindingBytes,continuityPublicKey,persistRecoveryChallenge,
  recoveryBindingOnAncestry,recoveryClaimBytes,recoveryClaimHash,recoveryConfirmationBytes,verifyRecoveryClaim,verifyRecoveryPossession} from '../recovery/readmission.mjs';
@@ -125,6 +125,13 @@ export function householdReadmission({
    if(!await recoveryBindingOnAncestry(provider,state.events,parent.head,proposal.recoveryProof.binding.checkpoint))throw Error('INVALID_RECOVERY_PROOF');
    return {...checked,scope:confirmed.scope,claimHash:event.subject.claimHash,parentSnapshot:record.authorizationSnapshot,sourceRevision:record.revision,adultId:request.claim.owner,recoveryRequest:request};
   }
+ // Exact retries reauthenticate the original receipt even after its parent is no longer selected.
+ async function recipeDecision(proposal){
+  const eventHash=await digest(provider,'event',proposal.item.event);
+  const bindingsHash=await digest(provider,'draft-rotation-recipient-bindings-v1',proposal.recipientBindings);
+  const grantHash=await digest(provider,'draft-rotation-set-grant-v1',{grant:grantBody(proposal.grant),bindingsHash});
+  return {eventHash,grantHash};
+ }
  const rotationOptions={scope,pin,provider,sodium,storage,keys,LoroDoc,deviceId};
  const registrationState=(owner,bindingHash)=>slot('registered-catalog',scope.id,owner,bindingHash);
  const catalogFor=(owner,bindingHash)=>bindingHash?run(false,tx=>tx.get(registrationState(owner,bindingHash))):null;
@@ -272,8 +279,8 @@ export function householdReadmission({
    const prior=await storage.readDraftRotationPublication(scope.id,operationId);
    if(!prior.ok)throw Error(prior.error.code);
    if(prior.value){
-    const checked=await rotation.review(proposal,true,true);
-    if(checked.confirmation!==confirmed)throw Error('REVIEW_CHANGED');
+    const hashes=await recipeDecision(proposal);
+    if(await digest(provider,'reviewed-household-readmission',hashes)!==confirmed)throw Error('REVIEW_CHANGED');
     const opened=await reopenDraftRotationSponsor({...rotationOptions,operationId,expectedProposal:proposal});
     return {acceptedHead:opened.record.acceptedParent,operationId,replayed:true};
    }
@@ -319,8 +326,17 @@ export function householdReadmission({
    const event=proposal?.item?.event;
    if(event?.kind!=='recoverDevice')throw Error('INVALID_RECOVERY_PROOF');
    if(proposal.manifest?.version===8){
+    if(!fresh){
+     const retained=await storage.readDraftRotationRecipient(scope.id,event.proposalId);
+     if(!retained.ok)throw Error(retained.error.code);
+     if(retained.value){
+      return transfer.installRecipeRecovery({scope,...await recipeDecision(proposal),proposal,bytes,fresh});
+     }
+    }
     const checked=await reviewRecipient({proposal,fresh});
-    return transfer.installRecipeRecovery({...checked,proposal,bytes,fresh});
+    const {owner,bindingHash,bindingGeneration:generation}=event.subject;
+    const recoveryRegistration=fresh?undefined:{owner,bindingHash,generation};
+    return transfer.installRecipeRecovery({...checked,proposal,bytes,fresh,recoveryRegistration});
    }
    const checked=fresh?await reviewRecipient({proposal,fresh}):{
     scope,claimHash:event.subject.claimHash,eventHash:await digest(provider,'event',event),

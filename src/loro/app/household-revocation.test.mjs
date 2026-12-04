@@ -1519,6 +1519,11 @@ test('imported archive readmits a fresh device to the selected recipe set after 
   await assert.rejects(()=>author.publish(confirm(invalid)),/INVALID_PROOF|INVALID_RECOVERY_PROOF/);
   assert.deepEqual(a.rows(),beforePublish);
   const publication=await author.publish(confirm(decision));
+  assert.equal((await author.publish(confirm(decision))).replayed,true);
+  const memberBytes=await author.seal({operationId:publication.operationId,recipientDevice:b.deviceId});
+  const memberInstall=()=>b.readmission(pin).install({bytes:memberBytes,proposal:decision.proposal,fresh:false,explicit:true});
+  assert.equal((await memberInstall()).acceptedHead,publication.acceptedHead);
+  assert.equal((await memberInstall()).replayed,true);
   const bytes=await author.seal({operationId:publication.operationId,recipientDevice:fresh.deviceId});
   const receive=(contents=bytes)=>recipient().install({bytes:contents,proposal:decision.proposal,fresh:true,explicit:true});
   const beforeInstall=fresh.rows(), corruptFile=bytes.slice();

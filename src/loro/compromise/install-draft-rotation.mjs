@@ -11,7 +11,7 @@ export const draftRotationRecipientPurpose='draft-rotation-recipient-receipt-v2'
 export async function installDraftRotationRelease(options){
  const scope=structuredClone(options.scope),release=structuredClone(options.release);
  const {storage,pin,provider,sodium,keys,recipientDeviceId,recipientAdultId,signSelection,
-  confirmedHead,confirmedGrantHash,prepareEnrollment,recoveryRequest}=options;
+  confirmedHead,confirmedGrantHash,prepareEnrollment,recoveryRequest,recoveryRegistration}=options;
  const operationId=release.proposal.item.event.proposalId;
  const reopen=()=>reopenDraftRotationRecipient({...options,scope,release,operationId});
  const prior=await reopen();
@@ -41,7 +41,7 @@ export async function installDraftRotationRelease(options){
   let result;
   try { result=await storage.commitDraftRotationRecipient({version:2,operationId,recipientDeviceId,
    publisherProof:release.proof,manifestHash:release.proposal.grant.manifestHash,proof,signature,ciphertext:release.bytes,
-   publisherRecord:release.publisherRecord,expected:opened.expected,next:opened.record,documents},recoveryRequest);
+   publisherRecord:release.publisherRecord,expected:opened.expected,next:opened.record,documents},{recoveryRequest,recoveryRegistration});
   if(!result.ok)throw Error(result.error?.code??result.error);
   } catch(error) { const recovered=await reopen(); if(recovered)return recovered; throw error; }
   return {head:opened.record.acceptedParent};

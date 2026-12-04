@@ -1,5 +1,6 @@
 import {validPairingScope} from '../contracts/pairing.ts';
 import sodium from 'libsodium-wrappers';
+import {discoverSelectedAdultRemoval,discoverSelectedDraftRotation,discoverSelectedRecipeRecovery} from './adult-removal-discovery.mjs';
 import {joinedHouseholdAuthority} from './joined-household-authority.mjs';
 import {openSequences} from './sequences.web.ts';
 
@@ -21,6 +22,16 @@ async function joinedSequences({name,storage,scope,pin,pins,provider,deviceId,op
  const locks=globalThis.navigator?.locks;if(!locks)throw Error('LOCK_UNAVAILABLE');
  return locks.request(`creative-cooking/joined-sequences/v1/${name}`,{mode:'exclusive'},async()=>{
   const found=await storage.householdRecipient.find(scope.id,operationId);if(!found.ok)throw Error('INVALID_ADMISSION');
+  if(mode!=='open'){
+   const current=await storage.readPairingAuthority(scope);
+   if(!current.ok||await discoverSelectedAdultRemoval(current.value,provider))throw Error('INVALID_ADMISSION');
+   if(await discoverSelectedDraftRotation(current.value,provider)){
+    const preparing=mode==='prepare'&&!found.value&&confirmedParent===current.value.acceptedParent;
+    const finalizing=mode==='finalize'&&!found.value&&
+     (await discoverSelectedRecipeRecovery(current.value,provider))?.recoveredDeviceId===deviceId;
+    if(!preparing&&!finalizing)throw Error('INVALID_ADMISSION');
+   }
+  }
   const verified=mode==='prepare'&&found.value?null:
    await joinedHouseholdAuthority({storage,scope,pin,pins,provider,sodium,deviceId,operationId,confirmedParent,legacy:found.value,paired,allowActivatedPolicy:mode==='open',allowAdultRemoval:mode==='open',allowDraftRotation:mode==='open'});
   if(mode!=='prepare'&&!verified)throw Error('MISSING_ADMISSION');
