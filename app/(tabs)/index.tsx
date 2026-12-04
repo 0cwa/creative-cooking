@@ -17,7 +17,7 @@ export default function PantryScreen() {
   useAppTheme();
   const router = useRouter();
   const {
-    pantry, shopping, addPantryItems, removePantryItem, setPantryPreference, buyAgainPantryItem,
+    pantry, shopping, inventory, addPantryItems, removePantryItem, setPantryPreference, buyAgainPantryItem,
     contentWorkspaceName, localPersistenceStatus, canEditSharedContent
   } = useAppState();
   const [notice, setNotice] = useState('');
@@ -67,6 +67,11 @@ export default function PantryScreen() {
         <Text testID="pantry-local-persistence-status" accessibilityLiveRegion="polite" style={styles.localPersistenceStatus}>
           {localPersistenceStatus === 'saving' ? 'Saving locally' : localPersistenceStatus === 'error' ? 'Local save failed' : 'Saved locally'}
         </Text>
+        {(process.env.EXPO_PUBLIC_HOUSEHOLD_INVENTORY_PILOT === '1' || !!inventory?.length) && (
+          <Pressable accessibilityRole="button" onPress={() => router.push('/inventory')} style={[styles.browseButton, styles.inventoryButton]}>
+            <Text style={styles.browseButtonText}>Household inventory</Text>
+          </Pressable>
+        )}
         {notice ? <Text testID="pantry-notice" accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text> : null}
       </View>
 
@@ -164,6 +169,7 @@ const styles = StyleSheet.create({
   workspaceStatusWrap: { paddingHorizontal: 20, paddingBottom: 6, gap: 2 },
   workspaceStatus: { color: '#64748b', fontSize: 12, fontWeight: '700' },
   localPersistenceStatus: { color: '#64748b', fontSize: 11.5 },
+  inventoryButton: { alignSelf: 'flex-start', marginVertical: 6 },
   listWrap: { flex: 1 },
   nextStep: { paddingHorizontal: 20, paddingVertical: 10, gap: 8, alignItems: 'flex-start' },
   preferenceHelp: { color: '#64748b', fontSize: 13, lineHeight: 19 },

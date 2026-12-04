@@ -72,3 +72,19 @@ bytes. The v1 through v4 projection manifests retain their original meanings.
 - Qualify the activated routes in independent built app contexts and on
   Android and iOS, including file and encrypted device exchange, source
   reordering and durable write faults.
+
+## Household inventory pilot
+
+Build with `EXPO_PUBLIC_HOUSEHOLD_INVENTORY_PILOT=1` to open Household inventory
+from Pantry. Items have stable IDs in the household root. Each item can have one
+observed count per area. Concurrent observations of the same item and area use
+Loro's register resolution. Recount after putting away a purchase.
+
+A recurring shopping item links to the inventory item and its destination area.
+Starting a new shopping cycle reuses the need and clears its checked state. A
+purchase keeps its own ID and actual quantity. Area transfers require their own
+conservation proof and operation.
+
+Current-only seed projection rejects populated pilot inventory until
+inventory-aware admission and recovery are available. The opt-in web flow is
+covered by `tests/loro-inventory.spec.mjs`, which uses the same flag at test time.

@@ -44,12 +44,28 @@ export type ShoppingCycle = {
   startedAt: string;
 };
 
+export type InventoryArea = 'pantry' | 'garage';
+
+export type InventoryDestination = { itemId: string; area: InventoryArea };
+
+export type InventoryItem = {
+  id: string;
+  name: string;
+  counts: Partial<Record<InventoryArea, number>>;
+};
+
+export type InventoryAcquisition = InventoryDestination & {
+  shoppingItemId: string;
+  quantity: number;
+};
+
 export type ShoppingItem = {
   id: string;
   listId: string;
   name: string;
   recipeId?: string;
   ingredientId?: string;
+  inventory?: InventoryDestination;
   displayQuantity?: string;
   displayUnit?: string;
   purchaseCycleId: string;
@@ -66,6 +82,7 @@ export type ShoppingPurchase = {
   purchaseCycleId: string;
   itemIds: string[];
   pantryItemIds: string[];
+  acquisitions?: InventoryAcquisition[];
   purchasedAt: string;
 };
 
@@ -147,6 +164,7 @@ export type PersistedState = {
   pantry: PantryItem[];
   recipes: Recipe[];
   shopping: ShoppingState;
+  inventory?: InventoryItem[];
   /** Ratings of Pantry items that were removed, keyed by lower-case name, so
    * buying the same ingredient again restores the household's rating. */
   rememberedPantryPreferences?: PantryPreferenceMemory;

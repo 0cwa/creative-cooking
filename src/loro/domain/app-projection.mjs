@@ -1,3 +1,4 @@
+import {projectInventory} from './inventory.mjs';
 import {readShoppingItem} from './registry.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 // Projection of the authenticated domain document. The caller obtains the document
@@ -35,9 +36,10 @@ export function projectCooking(doc) {
  });
  const purchases=Object.values(values(doc,'purchases')).sort((a,b)=>a.id.localeCompare(b.id)).map(({author,...p})=>p);
  const items=Object.keys(state).filter(x=>x.startsWith('shopping-item:')).sort().flatMap(name=>{
-  const base=state[name].value;if(!base)return [];const cycle=state[named('shopping-list',base.listId)]?.currentCycleId;if(!cycle)return [];const v=readShoppingItem(doc,base.itemId,cycle),purchased=purchases.some(p=>p.listId===v.listId&&p.purchaseCycleId===cycle&&p.itemIds.includes(v.itemId)),optional=Object.fromEntries(['recipeId','ingredientId','displayQuantity','displayUnit','removedAt'].filter(k=>v[k]!==undefined&&v[k]!==null).map(k=>[k,v[k]]));return [{id:v.itemId,listId:v.listId,name:v.name,purchaseCycleId:cycle,checked:v.checked,createdAt:v.createdAt??null,updatedAt:v.updatedAt??v.at,...optional,...(purchased?{purchasedCycleId:cycle}:{})}];
+  const base=state[name].value;if(!base)return [];const cycle=state[named('shopping-list',base.listId)]?.currentCycleId;if(!cycle)return [];const v=readShoppingItem(doc,base.itemId,cycle),purchased=purchases.some(p=>p.listId===v.listId&&p.purchaseCycleId===cycle&&p.itemIds.includes(v.itemId)),optional=Object.fromEntries(['recipeId','ingredientId','inventory','displayQuantity','displayUnit','removedAt'].filter(k=>v[k]!==undefined&&v[k]!==null).map(k=>[k,v[k]]));return [{id:v.itemId,listId:v.listId,name:v.name,purchaseCycleId:cycle,checked:v.checked,createdAt:v.createdAt??null,updatedAt:v.updatedAt??v.at,...optional,...(purchased?{purchasedCycleId:cycle}:{})}];
  });
- return {recipes,pantry,shopping:{lists,cycles,items,purchases}};
+ const inventory=projectInventory(state);
+ return {recipes,pantry,shopping:{lists,cycles,items,purchases},...(inventory.length?{inventory}:{})};
 }
 
 /** Ratings of removed Pantry items, keyed by lower-case name (latest removal

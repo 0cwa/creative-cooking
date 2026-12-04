@@ -1,3 +1,4 @@
+import { parseInventoryQuantity } from '@/domain/inventory.mjs';
 import {useAppTheme} from '@/theme/theme';
 import { randomUUID } from 'expo-crypto';
 import { useEffect, useMemo, useState } from 'react';
@@ -49,6 +50,7 @@ export default function ShoppingScreen() {
   const [editingName, setEditingName] = useState('');
   const [editingQuantity, setEditingQuantity] = useState('');
   const [editingUnit, setEditingUnit] = useState('');
+  const [purchaseQuantities, setPurchaseQuantities] = useState<Record<string, string>>({});
   const [previewSelectedIds, setPreviewSelectedIds] = useState<Set<string>>(new Set());
   const [confirmListRemoval, setConfirmListRemoval] = useState(false);
   const [message, setMessage] = useState('');
@@ -80,6 +82,7 @@ export default function ShoppingScreen() {
     ? activeItems.filter((item) => item.checked && item.purchaseCycleId === selectedList.currentCycleId
       && item.purchasedCycleId !== selectedList.currentCycleId)
     : [];
+  const hasInventoryPurchases = checkedItems.some(item => item.inventory);
   const existingSourceRefs = new Set(activeItems
     .filter((item) => item.recipeId && item.ingredientId)
     .map((item) => `${item.recipeId}\0${item.ingredientId}`));
@@ -171,6 +174,10 @@ export default function ShoppingScreen() {
   };
 
   const saveEdit = (item: ShoppingItem) => {
+    if (item.inventory && (parseInventoryQuantity(editingQuantity) ?? 0) <= 0) {
+      setMessage('Enter a positive whole number for the quantity.');
+      return;
+    }
     if (!editingName.trim()) {
       setMessage('Enter an item name.');
       return;
@@ -186,18 +193,31 @@ export default function ShoppingScreen() {
 
   const purchaseChecked = () => {
     if (!selectedList || !checkedItems.length) return;
+    const inventoryQuantities: Record<string, number> = {};
+    for (const item of checkedItems) {
+      if (!item.inventory) continue;
+      const quantity = parseInventoryQuantity(purchaseQuantities[item.id] ?? item.displayQuantity ?? '');
+      if (quantity === null || quantity < 1) {
+        setMessage(`Enter a positive whole purchased quantity for ${item.name}.`);
+        return;
+      }
+      inventoryQuantities[item.id] = quantity;
+    }
     purchaseCheckedShoppingItems(
       selectedList.id,
       selectedList.currentCycleId,
       newId('shopping-purchase'),
-      new Date().toISOString()
+      new Date().toISOString(),
+      inventoryQuantities
     );
-    setMessage(`${checkedItems.length} checked item${checkedItems.length === 1 ? '' : 's'} recorded for this purchase. Pantry entries are added only once.`);
+    setPurchaseQuantities({});
+    setMessage(`${checkedItems.length} checked item${checkedItems.length === 1 ? '' : 's'} recorded for this purchase.${hasInventoryPurchases ? '' : ' Pantry entries are added only once.'}`);
   };
 
   const beginNewCycle = () => {
     if (!selectedList) return;
     startNewPurchaseCycle(selectedList.id, newId('shopping-cycle'));
+    setPurchaseQuantities({});
     setMessage('A new purchase cycle has started.');
   };
 
@@ -320,10 +340,10 @@ export default function ShoppingScreen() {
                     <View key={item.id} testID={`shopping-item-${item.id}`} style={[styles.itemRow, (checked || purchased) && styles.itemRowDone]}>
                       {editing ? (
                         <View style={styles.editForm}>
-                          {renderTextField('Edit item name', editingName, setEditingName, 'Item name')}
+                          {!item.inventory && renderTextField('Edit item name', editingName, setEditingName, 'Item name')}
                           <View style={styles.editDetails}>
                             {renderTextField('Edit item quantity', editingQuantity, setEditingQuantity, 'Quantity', styles.quantityInput)}
-                            {renderTextField('Edit item unit', editingUnit, setEditingUnit, 'Unit', styles.unitInput)}
+                            {!item.inventory && renderTextField('Edit item unit', editingUnit, setEditingUnit, 'Unit', styles.unitInput)}
                           </View>
                           <View style={styles.rowActions}>
                             <Pressable accessibilityRole="button" onPress={() => saveEdit(item)} style={styles.smallButton}><Text style={styles.smallButtonText}>Save</Text></Pressable>
@@ -348,6 +368,9 @@ export default function ShoppingScreen() {
                             {!!(item.displayQuantity || item.displayUnit) && (
                               <Text style={styles.itemDetail}>{[item.displayQuantity, item.displayUnit].filter(Boolean).join(' ')}</Text>
                             )}
+                            {item.inventory && <Text style={styles.sourceText}>
+                              {item.inventory.area === 'pantry' ? 'Pantry' : 'Garage'} · Recurring need
+                            </Text>}
                             {!!item.recipeId && <Text style={styles.sourceText}>{recipes.find((recipe) => recipe.id === item.recipeId)?.title ?? 'Saved recipe'}</Text>}
                           </View>
                           {purchased
@@ -364,10 +387,17 @@ export default function ShoppingScreen() {
               </View>
             )}
 
+            {checkedItems.filter(item => item.inventory).map(item => (
+              <View key={item.id} style={styles.editDetails}>
+                <Text style={styles.muted}>Purchased quantity for {item.name}</Text>
+                {renderTextField(`Purchased quantity for ${item.name}`, purchaseQuantities[item.id] ?? item.displayQuantity ?? '',
+                  quantity => setPurchaseQuantities(current => ({ ...current, [item.id]: quantity })), 'Quantity', styles.quantityInput)}
+              </View>
+            ))}
             <View style={styles.cycleActions}>
               {!!checkedItems.length && (
                 <Pressable accessibilityRole="button" onPress={purchaseChecked} style={styles.primaryAction}>
-                  <Text style={styles.primaryActionText}>Add checked to Pantry ({checkedItems.length})</Text>
+                  <Text style={styles.primaryActionText}>{hasInventoryPurchases ? 'Record checked purchases' : 'Add checked to Pantry'} ({checkedItems.length})</Text>
                 </Pressable>
               )}
               <Pressable accessibilityRole="button" onPress={beginNewCycle} style={styles.secondaryAction}>

@@ -1,3 +1,4 @@
+import {inventoryItems} from '../domain/inventory.mjs';
 import {apply,checkPreconditions,readShoppingItem,shoppingRecipeSource} from '../domain/registry.mjs';
 const named=(kind,id)=>`${kind}:${encodeURIComponent(id)}`;
 const head=(kind,id,field)=>named('field-head',JSON.stringify([kind,id,field]));
@@ -19,6 +20,12 @@ export function planShoppingAction({doc,before,after,pantryBefore,pantryAfter,ac
    const data={listId:b.listId,cycleId:list.currentCycleId,itemId:id,name:b.name,checked:b.checked,
     recipeId:b.recipeId??null,ingredientId:b.ingredientId??null,displayQuantity:b.displayQuantity??null,
     displayUnit:b.displayUnit??null,author,at:b.createdAt??at};
+   if(b.inventory){
+    const stock=stage.getMap(inventoryItems).get(b.inventory.itemId);
+    if(!stock)throw Error('MISSING_DEPENDENCY');
+    data.inventory=b.inventory;
+    deps.push(stock.effectId);
+   }
    const child=b.recipeId && recipeCatalog?.children.get(b.recipeId);
    if(child){
     data.recipeSource=shoppingRecipeSource(child,data);
@@ -34,7 +41,7 @@ export function planShoppingAction({doc,before,after,pantryBefore,pantryAfter,ac
     }
    }else if(b.ingredientId)throw Error('MALFORMED');
    base={effectId:add('shopping-item-create',data,deps)};
-  }else{if(!base||a.listId!==b.listId)throw Error('CONFLICT');const live=readShoppingItem(stage,id,a.purchaseCycleId);for(const field of ['name','checked','recipeId','ingredientId','displayQuantity','displayUnit','removedAt'])if(!same(a[field],b[field])&&!same(a[field],live[field]))throw Error('REBASE_REQUIRED')}
+  }else{if(!base||a.listId!==b.listId||!same(a.inventory,b.inventory))throw Error('CONFLICT');const live=readShoppingItem(stage,id,a.purchaseCycleId);for(const field of ['name','checked','recipeId','ingredientId','displayQuantity','displayUnit','removedAt'])if(!same(a[field],b[field])&&!same(a[field],live[field]))throw Error('REBASE_REQUIRED')}
   for(const field of ['name','checked','recipeId','ingredientId','displayQuantity','displayUnit','createdAt','removedAt','updatedAt']){if(!a&&['name','checked','recipeId','ingredientId','displayQuantity','displayUnit','createdAt'].includes(field))continue;if(!a&&field==='updatedAt'&&b.updatedAt===(b.createdAt??at))continue;if(a&&same(a[field],b[field]))continue;if(a&&['recipeId','ingredientId'].includes(field))throw Error('UNSUPPORTED_EDIT');if(b[field]===undefined&&['createdAt','removedAt','updatedAt'].includes(field))continue;const value=b[field]??null;add('shopping-item-field',{listId:b.listId,cycleId:list.currentCycleId,itemId:id,field,value,author,at},[cycle.effectId,base.effectId,fieldDeps('shopping-item',id,field)])}
  }
  for(const [id,b] of [...newLists].sort(([a],[b])=>a.localeCompare(b))){const a=oldLists.get(id),cycle=stage.getMap('shopping-cycles').get(b.currentCycleId);for(const field of ['removedAt','updatedAt']){if(same(a?.[field],b[field])||b[field]===undefined||b[field]===null)continue;add('shopping-list-field',{listId:id,cycleId:b.currentCycleId,field,value:b[field],author,at},[cycle.effectId,fieldDeps('shopping-list',id,field)])}}
