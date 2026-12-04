@@ -56,3 +56,68 @@ test('buy again moves a rated pantry item to shopping and a purchase restores th
  const reopened=new LoroDoc();reopened.import(doc.export({mode:'snapshot'}));assert.deepEqual(projectLocalCooking(reopened),local);
  assert.throws(()=>planShoppingAction({doc,before:shopping,after:shopping,pantryBefore:pantry,pantryAfter:[{...pantry[0],name:'Paprika'}],actionId:'bad',author:'a',at:later}),/UNSUPPORTED_EDIT/);
 });
+
+test('area observations, recurring needs and acquisitions remain distinct on reopen', async () => {
+ const {planInventoryAction}=await import('../app/inventory-actions.mjs');
+ const {projectLocalCooking}=await import('./app-projection.mjs');
+ const doc=new LoroDoc();
+ doc.setPeerId('51');
+ const commit=commands=>{
+  for(const command of commands){
+   checkPreconditions(doc,command);
+   apply(doc,command);
+  }
+ };
+ const seed=schemaVersion=>projectCurrentSeed({LoroDoc,source:doc.export({mode:'snapshot'}),
+  seedId:'inventory-seed',peerId:'53',schemaVersion});
+ assert.equal(projectLocalCooking(doc).inventory,undefined);
+ assert.equal(Object.keys(doc.toJSON()).some(name=>name.startsWith('inventory-')),false);
+ for(const version of [1,4])assert.doesNotThrow(()=>seed(version));
+
+ const inventory=[{id:'stock',name:'Batteries',counts:{garage:10,pantry:0}}];
+ const counts=planInventoryAction({doc,before:[],after:inventory,actionId:'count',author:'a',at});
+ assert.throws(()=>checkPreconditions(doc,counts[1]),/MISSING_DEPENDENCY/);
+ assert.throws(()=>validate({...counts[1],data:{...counts[1].data,area:'shed'}}),/MALFORMED/);
+ commit(counts);
+ for(const version of [1,4])assert.throws(()=>seed(version),/UNSUPPORTED_SEED_SOURCE/);
+
+ const destination={itemId:'stock',area:'garage'};
+ let shopping=emptyShoppingState();
+ let pantry=[];
+ const plan=(after,pantryAfter,actionId)=>planShoppingAction({doc,before:shopping,after,
+  pantryBefore:pantry,pantryAfter,actionId,author:'a',at});
+ const save=(next,actionId,nextPantry=pantry)=>{
+  commit(plan(next,nextPantry,actionId));
+  shopping=next;
+  pantry=nextPantry;
+ };
+ save(appendShoppingItems(createShoppingList(shopping,{id:'list',cycleId:'first',name:'Market',at}),'list',[
+  {id:'need',name:'Batteries',displayQuantity:'3',inventory:destination,at},
+  {id:'legacy',name:'Carrots',at}
+ ]),'needs');
+ assert.equal(projectCooking(doc).shopping.purchases.length,0);
+ save(setShoppingItemChecked(setShoppingItemChecked(shopping,'need','first',true,at),'legacy','first',true,at),'check');
+ const first=applyShoppingPurchase(shopping,pantry,{id:'purchase-one',listId:'list',purchaseCycleId:'first',purchasedAt:at,inventoryQuantities:{need:2}});
+ const [purchase]=plan(first.shopping,first.pantry,'purchase-one');
+ assert.throws(()=>checkPreconditions(doc,{...purchase,data:{...purchase.data,acquisitions:undefined}}),/MALFORMED/);
+ assert.throws(()=>checkPreconditions(doc,{...purchase,data:{...purchase.data,
+  acquisitions:[{shoppingItemId:'need',...destination,area:'pantry',quantity:3}]}}),/MALFORMED/);
+ save(first.shopping,'purchase-one',first.pantry);
+ save(startNewPurchaseCycle(shopping,'list','second',later),'next-cycle');
+ assert.equal(projectCooking(doc).shopping.items.find(item=>item.id==='need').checked,false);
+ assert.equal(projectCooking(doc).shopping.items.find(item=>item.id==='need').displayQuantity,'3');
+ save(setShoppingItemChecked(shopping,'need','second',true,later),'check-again');
+ const second=applyShoppingPurchase(shopping,pantry,{id:'purchase-two',listId:'list',purchaseCycleId:'second',purchasedAt:later,inventoryQuantities:{need:5}});
+ save(second.shopping,'purchase-two',second.pantry);
+
+ const reopened=new LoroDoc();
+ reopened.import(doc.export({mode:'snapshot'}));
+ const result=projectLocalCooking(reopened);
+ assert.deepEqual(result.inventory,inventory);
+ assert.deepEqual(result.pantry.map(item=>item.name),['Carrots']);
+ assert.deepEqual(result.shopping.items.find(item=>item.id==='need').inventory,destination);
+ assert.deepEqual(result.shopping.purchases.map(purchase=>[purchase.id,purchase.acquisitions]),[
+  ['purchase-one',[{shoppingItemId:'need',...destination,quantity:2}]],
+  ['purchase-two',[{shoppingItemId:'need',...destination,quantity:5}]]
+ ]);
+});

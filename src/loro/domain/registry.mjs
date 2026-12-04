@@ -1,3 +1,5 @@
+import {isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
+import {inventoryCountKey,inventoryCounts,inventoryItems} from './inventory.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {normalizedFrontiers} from '../authority/policy-baseline.mjs';
 import {isRecipeDocumentId} from './recipe-document.mjs';
@@ -22,6 +24,10 @@ const validRecipeSource = source =>
   source.frontiers.every((point,i)=>i===0 || source.frontiers[i-1].peer<point.peer) &&
   ids(source.effectIds) && source.effectIds.length>0 && source.effectIds.length<=7 &&
   source.effectIds.every((id,i)=>i===0 || source.effectIds[i-1]<id);
+const positiveQuantity = value => typeof value==='string' && parseInventoryQuantity(value)>0;
+const validAcquisition = (entry, itemIds) =>
+  exact(entry,['shoppingItemId','itemId','area','quantity']) && itemIds.includes(entry.shoppingItemId) &&
+  str(entry.itemId) && isInventoryArea(entry.area) && Number.isSafeInteger(entry.quantity) && entry.quantity>0;
 const date = v => str(v) && Number.isFinite(Date.parse(v));
 const mutationFields={pantry:['name','preference','createdAt','updatedAt','removed'],recipe:['title','description','portions','ingredients','steps','stepIds','notes','createdAt','updatedAt','removed']};
 const jsonValue=v=>v===null || typeof v==='string' || typeof v==='boolean' || (typeof v==='number' && Number.isFinite(v)) || dense(v,jsonValue) || (v && typeof v==='object' && Object.getPrototypeOf(v)===Object.prototype && Object.values(v).every(jsonValue));
@@ -62,11 +68,14 @@ export function validate(c) {
       const keys=['listId','cycleId','itemId','name','checked','recipeId','ingredientId','displayQuantity','displayUnit','author','at'];
       const source=d?.recipeSource;
       if(source!==undefined)keys.push('recipeSource');
+      if(d?.inventory!==undefined)keys.push('inventory');
       if(!exact(d,keys)||![d.listId,d.cycleId,d.itemId,d.name,d.author].every(str)||
          typeof d.checked!=='boolean'||!date(d.at)||![d.recipeId,d.ingredientId].every(x=>x===null||str(x))||
          ![d.displayQuantity,d.displayUnit].every(x=>x===null||typeof x==='string')||(d.ingredientId!==null&&!d.recipeId))fail();
       if(source!==undefined&&(!d.ingredientId||d.displayUnit!==null||!validRecipeSource(source)||
          source.effectIds.some(id=>!c.dependencyEffectIds.includes(id))))fail();
+      if(d.inventory!==undefined&&(!exact(d.inventory,['itemId','area'])||!str(d.inventory.itemId)||
+         !isInventoryArea(d.inventory.area)||d.recipeId!==null||d.displayUnit!==null||!positiveQuantity(d.displayQuantity)))fail();
       break;
     }
     case 'shopping-item-field':
@@ -78,9 +87,22 @@ export function validate(c) {
     case 'purchase-correction':
       if (!exact(d,['purchaseId','reason','at','author']) || !str(d.purchaseId) || !str(d.reason) || !date(d.at) || !str(d.author)) fail();
       break;
-    case 'purchase':
-      if (!(exact(d,['id','listId','purchaseCycleId','itemIds','pantryItemIds','purchasedAt','author']) || exact(d,['id','listId','purchaseCycleId','itemIds','pantryItemIds','pantryItems','purchasedAt','author'])) || d.id !== c.effectId || !str(d.listId) || !str(d.purchaseCycleId) || !ids(d.itemIds) || !d.itemIds.length || !ids(d.pantryItemIds) || !date(d.purchasedAt) || !str(d.author)) fail();
+    case 'purchase': {
+      const keys=['id','listId','purchaseCycleId','itemIds','pantryItemIds','purchasedAt','author'];
+      if(d?.pantryItems!==undefined)keys.push('pantryItems');
+      if(d?.acquisitions!==undefined)keys.push('acquisitions');
+      if (!exact(d,keys) || d.id !== c.effectId || !str(d.listId) || !str(d.purchaseCycleId) || !ids(d.itemIds) || !d.itemIds.length || !ids(d.pantryItemIds) || !date(d.purchasedAt) || !str(d.author)) fail();
       if(d.pantryItems===undefined ? d.pantryItemIds.length!==0 : !dense(d.pantryItems,x=>exact(x,['id','itemId','name']) && str(x.name) && d.itemIds.includes(x.itemId) && x.id===`shopping-purchase:${encodeURIComponent(d.id)}:${encodeURIComponent(x.itemId)}`) || !ids(d.pantryItems.map(x=>x.id)) || JSON.stringify(d.pantryItems.map(x=>x.id))!==JSON.stringify(d.pantryItemIds)) fail();
+      if(d.acquisitions!==undefined&&(!dense(d.acquisitions,entry=>validAcquisition(entry,d.itemIds))||
+         !d.acquisitions.length||!ids(d.acquisitions.map(entry=>entry.shoppingItemId))))fail();
+      break;
+    }
+    case 'inventory-item-create':
+      if(!exact(d,['itemId','name','author','at'])||!str(d.itemId)||!str(d.name)||!str(d.author)||!date(d.at))fail();
+      break;
+    case 'inventory-count':
+      if(!exact(d,['itemId','area','quantity','author','at'])||!str(d.itemId)||!isInventoryArea(d.area)||
+         !Number.isSafeInteger(d.quantity)||d.quantity<0||!str(d.author)||!date(d.at))fail();
       break;
     case 'pantry-create':
       if (!exact(d,['itemId','name','preference','at','author']) || !str(d.itemId) || !str(d.name) || !Number.isInteger(d.preference) || d.preference<1 || d.preference>5 || !date(d.at) || !str(d.author)) fail();
@@ -144,11 +166,15 @@ function domainOperations(input) {
     case 'shopping-list-create': return [{container:mapName('shopping-list',d.listId),key:'name',value:d.name},{container:mapName('shopping-list',d.listId),key:'currentCycleId',value:d.cycleId},{container:'shopping-cycles',key:d.cycleId,value:{listId:d.listId,startedAt:d.at,effectId:c.effectId}}];
     case 'shopping-cycle-start': return [{container:mapName('shopping-list',d.listId),key:'currentCycleId',value:d.cycleId},{container:'shopping-cycles',key:d.cycleId,value:{listId:d.listId,startedAt:d.at,effectId:c.effectId}}];
     case 'shopping-item-put': return [{container:mapName('shopping-item',d.itemId),key:'value',value:{...d,effectId:c.effectId}},{container:'shopping-item-versions',key:c.effectId,value:{...d,effectId:c.effectId}}];
-    case 'shopping-item-create': {const base={listId:d.listId,cycleId:d.cycleId,itemId:d.itemId,name:d.name,checked:d.checked,at:d.at,effectId:c.effectId},fields={createdAt:d.at,updatedAt:d.at,...Object.fromEntries(['recipeId','ingredientId','displayQuantity','displayUnit'].filter(k=>d[k]!==null).map(k=>[k,d[k]]))};return [{container:mapName('shopping-item',d.itemId),key:'value',value:base},{container:'shopping-item-versions',key:c.effectId,value:base},...Object.entries(fields).flatMap(([field,value])=>[{container:mapName('shopping-item-fields',d.itemId),key:field,value},{container:fieldHead('shopping-item',d.itemId,field),key:'effect',value:c.effectId}])];}
+    case 'shopping-item-create': {const base={listId:d.listId,cycleId:d.cycleId,itemId:d.itemId,name:d.name,checked:d.checked,at:d.at,effectId:c.effectId,...(d.inventory?{inventory:d.inventory}:{})},fields={createdAt:d.at,updatedAt:d.at,...Object.fromEntries(['recipeId','ingredientId','displayQuantity','displayUnit'].filter(k=>d[k]!==null).map(k=>[k,d[k]]))};return [{container:mapName('shopping-item',d.itemId),key:'value',value:base},{container:'shopping-item-versions',key:c.effectId,value:base},...Object.entries(fields).flatMap(([field,value])=>[{container:mapName('shopping-item-fields',d.itemId),key:field,value},{container:fieldHead('shopping-item',d.itemId,field),key:'effect',value:c.effectId}])];}
     case 'shopping-item-field': return [{container:mapName('shopping-item-fields',d.itemId),key:d.field,value:d.field==='checked'?{cycleId:d.cycleId,value:d.value}:d.value},{container:fieldHead('shopping-item',d.itemId,d.field),key:'effect',value:c.effectId}];
     case 'shopping-list-field': return [{container:mapName('shopping-list',d.listId),key:d.field,value:d.value},{container:fieldHead('shopping-list',d.listId,d.field),key:'effect',value:c.effectId}];
     case 'purchase-correction': return [{container:'purchase-corrections',key:c.effectId,value:{...d,effectId:c.effectId,dependencyEffectIds:c.dependencyEffectIds}}];
     case 'purchase': return [{container:'purchases',key:d.id,value:d},...(d.pantryItems??[]).flatMap(item=>[{container:'pantry-index',key:item.id,value:c.effectId},...Object.entries({name:item.name,preference:3,createdAt:d.purchasedAt,updatedAt:d.purchasedAt}).map(([key,value])=>({container:mapName('pantry',item.id),key,value}))])];
+    case 'inventory-item-create':
+      return [{container:inventoryItems,key:d.itemId,value:{name:d.name,effectId:c.effectId}}];
+    case 'inventory-count':
+      return [{container:inventoryCounts,key:inventoryCountKey(d.itemId,d.area),value:{quantity:d.quantity,effectId:c.effectId}}];
     case 'pantry-create': return [{container:'pantry-index',key:d.itemId,value:c.effectId},...Object.entries({name:d.name,preference:d.preference,createdAt:d.at,updatedAt:d.at}).map(([key,value])=>({container:mapName('pantry',d.itemId),key,value}))];
     case 'pantry-field': return [{container:mapName('pantry',d.itemId),key:d.field,value:d.value},{container:fieldHead('pantry',d.itemId,d.field),key:'effect',value:c.effectId}];
     case 'chef-proposal-create': return [{container:proposalMapName(d.conversationId,d.proposalId),key:'proposal',value:{toolName:d.toolName,arguments:d.arguments,status:'pending',createdAt:d.createdAt,effectId:c.effectId}}];
@@ -218,6 +244,20 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
     const id=kind==='recipe'?d.recipeId:kind==='pantry'?d.itemId:JSON.stringify([d.recipeId,kind==='ingredient'?d.ingredientId:d.stepId]);
     const previous=doc.getMap(fieldHead(kind,id,d.field)).get('effect');if(previous && !c.dependencyEffectIds.includes(previous)) throw new Error('MISSING_DEPENDENCY');
   }
+  if(c.kind==='inventory-item-create'&&doc.getMap(inventoryItems).get(d.itemId))throw Error('CONFLICT');
+  if(c.kind==='inventory-count'||c.kind==='shopping-item-create'&&d.inventory){
+    const item=doc.getMap(inventoryItems).get(d.inventory?.itemId??d.itemId);
+    if(!item||!c.dependencyEffectIds.includes(item.effectId))throw Error('MISSING_DEPENDENCY');
+    if(c.kind==='inventory-count'&&!replaying){
+      const previous=doc.getMap(inventoryCounts).get(inventoryCountKey(d.itemId,d.area));
+      if(previous&&!c.dependencyEffectIds.includes(previous.effectId))throw Error('MISSING_DEPENDENCY');
+    }
+    if(d.inventory&&normalizeIngredientName(item.name)!==d.name)throw Error('MALFORMED_COMMAND');
+  }
+  if(['shopping-item-put','shopping-item-field'].includes(c.kind)&&
+     doc.getMap(mapName('shopping-item',d.itemId)).get('value')?.inventory&&
+     (c.kind==='shopping-item-put'||['name','displayUnit'].includes(d.field)||
+      d.field==='displayQuantity'&&!positiveQuantity(d.value)))fail();
   if (c.kind==='pantry-create' && doc.getMap('pantry-index').get(d.itemId)) throw new Error('CONFLICT');
   if (c.kind==='pantry-field' || c.kind==='recipe-field') {const effect=doc.getMap(c.kind==='pantry-field'?'pantry-index':'recipe-index').get(c.kind==='pantry-field'?d.itemId:d.recipeId);if(!effect || !c.dependencyEffectIds.includes(effect)) throw new Error('MISSING_DEPENDENCY');}
   if (c.kind==='recipe-create' && doc.getMap('recipe-index').get(d.recipe.id)) throw new Error('CONFLICT');
@@ -246,6 +286,18 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
     const versions=doc.getMap('shopping-item-versions');
     if(c.kind==='shopping-item-put') {const prior=doc.getMap(mapName('shopping-item',d.itemId)).get('value');if(prior && prior.listId!==d.listId) throw new Error('CONFLICT');if(prior && !c.dependencyEffectIds.includes(prior.effectId)) throw new Error('MISSING_DEPENDENCY');}
     if (c.kind==='purchase') for(const id of d.itemIds) {const item=readShoppingItem(doc,id,cycle);if(!item || item.itemId!==id || item.listId!==d.listId || item.checked!==true || item.removedAt || !c.dependencyEffectIds.includes(item.effectId)||['name','checked','removedAt'].some(field=>{const h=doc.getMap(fieldHead('shopping-item',id,field)).get('effect');return h&&!c.dependencyEffectIds.includes(h)})) throw new Error('MISSING_DEPENDENCY');}
+    if(c.kind==='purchase'){
+      const acquisitions=new Map((d.acquisitions??[]).map(entry=>[entry.shoppingItemId,entry]));
+      for(const shoppingItemId of d.itemIds){
+        const item=readShoppingItem(doc,shoppingItemId,cycle),entry=acquisitions.get(shoppingItemId);
+        if(!item.inventory){
+          if(entry)fail();
+          continue;
+        }
+        if(!entry||entry.itemId!==item.inventory.itemId||entry.area!==item.inventory.area||
+           d.pantryItems?.some(item=>item.itemId===shoppingItemId))fail();
+      }
+    }
     if(c.kind==='purchase') for(const added of d.pantryItems??[]) {if(doc.getMap('pantry-index').get(added.id)) throw new Error('CONFLICT');const item=readShoppingItem(doc,added.itemId,cycle);if(!item || item.name!==added.name || !c.dependencyEffectIds.includes(item.effectId)) throw new Error('MISSING_DEPENDENCY');}
   }
   if (c.kind==='purchase-correction') {

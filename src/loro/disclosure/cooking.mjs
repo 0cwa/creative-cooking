@@ -3,7 +3,7 @@ import {createSourceVerifier} from './source-proof.mjs';
 import {validate} from '../domain/registry.mjs';
 // Seals real Loro updates with the exact source-policy ancestry authenticated in
 // a v2 envelope, then commits document, outbound bytes and provenance together.
-const cookingKinds=new Set(['recipe-create','recipe-field','recipe-ingredient-add','recipe-ingredient-field','recipe-step-add','recipe-step-field','pantry-create','pantry-field','shopping-list-create','shopping-cycle-start','shopping-item-put','shopping-item-create','shopping-item-field','shopping-list-field','purchase','purchase-correction']);
+const cookingKinds=new Set(['recipe-create','recipe-field','recipe-ingredient-add','recipe-ingredient-field','recipe-step-add','recipe-step-field','pantry-create','pantry-field','inventory-item-create','inventory-count','shopping-list-create','shopping-cycle-start','shopping-item-put','shopping-item-create','shopping-item-field','shopping-list-field','purchase','purchase-correction']);
 const must=r=>{if(!r.ok)throw Error(typeof r.error==='string'?r.error:r.error.code);return r.value};
 async function writeContext(runtime,service){const context=await service.authority(),active=must(await runtime.storage.readDisclosureActive(runtime.scope.scopeId));if(active===null)return {context,record:null,expectedActiveHash:null};const saved=await service.validateStored(active,context);return {context,record:saved.policy.checkpoint===context.current.activeHead?saved:null,expectedActiveHash:active}}
 /** Recover only a complete, byte-identical saved action; this never authorizes a new write. */
