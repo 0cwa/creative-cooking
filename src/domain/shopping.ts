@@ -2,6 +2,8 @@ import { normalizeIngredientName } from './pantry.ts';
 import { normalizeRecipes } from './recipeIdentity.ts';
 import type {
   IngredientPreference,
+  InventoryAcquisition,
+  InventoryDestination,
   PantryItem,
   PantryPreferenceMemory,
   Recipe,
@@ -24,6 +26,7 @@ export type NewShoppingItem = {
   name: string;
   recipeId?: string;
   ingredientId?: string;
+  inventory?: InventoryDestination;
   displayQuantity?: string;
   displayUnit?: string;
   at: string;
@@ -34,6 +37,7 @@ export type PurchaseShoppingItems = {
   listId: string;
   purchaseCycleId: string;
   purchasedAt: string;
+  inventoryQuantities?: Record<string, number>;
 };
 
 export type ShoppingPurchaseResult = {
@@ -277,6 +281,7 @@ export function appendShoppingItems(
       ...(input.ingredientId === undefined ? {} : { ingredientId: input.ingredientId }),
       ...(input.displayQuantity === undefined ? {} : { displayQuantity: input.displayQuantity }),
       ...(input.displayUnit === undefined ? {} : { displayUnit: input.displayUnit }),
+      ...(input.inventory === undefined ? {} : { inventory: input.inventory }),
       purchaseCycleId: list.currentCycleId,
       checked: false,
       createdAt: input.at,
@@ -472,7 +477,14 @@ export function applyShoppingPurchase(
 
   const pantryNames = new Set(pantry.map((item) => normalizeIngredientName(item.name).toLocaleLowerCase()));
   const pantryAdditions: PantryItem[] = [];
+  const acquisitions: InventoryAcquisition[] = [];
   for (const item of eligible) {
+    if (item.inventory) {
+      const quantity = command.inventoryQuantities?.[item.id];
+      if (quantity === undefined || !Number.isSafeInteger(quantity) || quantity < 1) throw Error('Enter a positive whole quantity for inventory items.');
+      acquisitions.push({ ...item.inventory, shoppingItemId: item.id, quantity });
+      continue;
+    }
     const name = normalizeIngredientName(item.name);
     const key = name.toLocaleLowerCase();
     if (!name || pantryNames.has(key)) continue;
@@ -493,6 +505,7 @@ export function applyShoppingPurchase(
     purchaseCycleId: command.purchaseCycleId,
     itemIds: eligible.map((item) => item.id),
     pantryItemIds: pantryAdditions.map((item) => item.id),
+    ...(acquisitions.length ? { acquisitions } : {}),
     purchasedAt: command.purchasedAt
   };
   const shopping: ShoppingState = {

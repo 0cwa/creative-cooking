@@ -1,5 +1,6 @@
 // Current-state seed codec. Old operation payloads never enter output.
 import {validate} from '../domain/registry.mjs';
+import {inventoryItems} from '../domain/inventory.mjs';
 
 const own=(x,k)=>Object.hasOwn(x,k),isObject=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const canonical=x=>Array.isArray(x)?x.map(canonical):isObject(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
@@ -23,6 +24,8 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
  omittedRecipeIds=[],childRecipeIngredients=new Map()}){
  if(typeof LoroDoc!=='function'||!(source instanceof Uint8Array)||source.length>1024*1024||!validId(seedId)||!/^([1-9][0-9]*)$/.test(peerId)||BigInt(peerId)>18446744073709551615n)throw Error('INVALID_SEED');
  if(![1,4].includes(schemaVersion))throw Error('UNSUPPORTED_VERSION');const old=new LoroDoc();old.import(source);if(old.oplogVersion().toJSON().has(peerId))throw Error('INVALID_SEED_PEER');const state=old.toJSON(),markers=old.getMap('domain-effects').toJSON(),ops=[],required=new Map(),purchaseIds=new Set(),live=new Set();
+ // Current-only seeds need an explicit stock codec before they can carry the pilot.
+ if(Object.keys(state[inventoryItems]??{}).length)throw Error('UNSUPPORTED_SEED_SOURCE');
  const marker=(oldEffect,preserve=false)=>{if(!validId(oldEffect)||!markers[oldEffect])throw Error('MISSING_SEED_IDENTITY');let m=required.get(oldEffect);if(!m){const original=markers[oldEffect];const originalCommand=original.version===2&&original.command?.effectId===oldEffect?original.command.commandId:original.version===3&&original.effectId===oldEffect?original.commandId:null;if(!validId(originalCommand))throw Error('UNSUPPORTED_SEED_SOURCE');m={oldEffect,commandId:preserve?originalCommand:null,preserve};required.set(oldEffect,m)}else if(preserve){m.preserve=true;m.commandId=markers[oldEffect].version===2?markers[oldEffect].command.commandId:markers[oldEffect].commandId}return oldEffect};
  const put=(container,key,value)=>{if(!validId(container)||!validId(key)||value===undefined)throw Error('INVALID_SEED');ops.push({container,key,value:structuredClone(value)});if(ops.length>16384)throw Error('TOO_LARGE')};
  if(isObject(state.recipe)&&Object.keys(state.recipe).length)throw Error('UNSUPPORTED_SOURCE_SCHEMA');

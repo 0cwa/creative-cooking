@@ -127,6 +127,7 @@ function AppShell() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="settings" />
         <Stack.Screen name="shopping" />
+        <Stack.Screen name="inventory" />
       </Stack>
       <InstallAppPrompt />
     </>

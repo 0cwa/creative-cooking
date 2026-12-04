@@ -1,0 +1,75 @@
+import {test, expect} from './browser-fixture.mjs';
+
+test('household inventory and recurring purchases survive an offline reopen', async ({page, context}) => {
+ test.skip(process.env.EXPO_PUBLIC_HOUSEHOLD_INVENTORY_PILOT !== '1', 'Run against the opt-in inventory build.');
+ test.setTimeout(90_000);
+ await page.goto('./');
+ await page.getByRole('button', {name:'Start cooking'}).click();
+ const saved = () => expect(page.getByTestId('inventory-save-status')).toHaveText('Saved locally');
+ const shoppingSaved = () => expect(page.getByTestId('shopping-local-persistence-status')).toHaveText('Saved on this device only.');
+ const inventory = page.getByRole('button', {name:'Household inventory'});
+ const area = name => page.getByRole('button', {name, exact:true});
+ await inventory.click();
+ await saved();
+
+ await area('Garage').click();
+ await page.getByRole('button', {name:'Add item',exact:true}).click();
+ await page.getByLabel('Inventory item name').fill('Batteries');
+ await page.getByLabel('Inventory quantity').fill('10');
+ await page.getByRole('button', {name:'Save count'}).click();
+ await saved();
+ await expect(page.getByText('Counted 10')).toBeVisible();
+
+ await area('Pantry').click();
+ await expect(page.getByText('Uncounted')).toBeVisible();
+ await page.getByRole('button', {name:'Record count for Batteries'}).click();
+ await page.getByLabel('Inventory quantity').fill('0');
+ await page.getByRole('button', {name:'Save count'}).click();
+ await saved();
+ await expect(page.getByText('Counted 0')).toBeVisible();
+
+ await area('Garage').click();
+ await page.getByRole('button', {name:'Add recurring need for Batteries'}).click();
+ await page.getByLabel('Inventory quantity').fill('3');
+ await page.getByRole('button', {name:'Add to shopping'}).click();
+ await saved();
+ await page.getByRole('button', {name:'Recurring need in Shopping'}).click();
+ await shoppingSaved();
+ await expect(page.getByText('Garage · Recurring need')).toBeVisible();
+ await page.getByRole('checkbox', {name:'Check Batteries'}).click();
+ await shoppingSaved();
+ await page.getByLabel('Purchased quantity for Batteries').fill('2');
+ await page.getByRole('button', {name:'Record checked purchases (1)'}).click();
+ await shoppingSaved();
+ await expect(page.getByText('Purchased',{exact:true})).toBeVisible();
+ await page.getByRole('button', {name:'Start new purchase cycle'}).click();
+ await shoppingSaved();
+ await expect(page.getByRole('checkbox', {name:'Check Batteries'})).not.toBeChecked();
+ await expect(page.getByTestId(/^shopping-item-/)).toContainText('3');
+
+ await page.getByRole('button', {name:'Back',exact:true}).click();
+ await expect(page.getByTestId('inventory-screen')).toBeVisible();
+ await area('Garage').click();
+ await expect(page.getByTestId('inventory-acquisition')).toHaveCount(1);
+ await expect(page.getByTestId('inventory-acquisition')).toContainText('2 purchased');
+ await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+ await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+ await context.setOffline(true);
+ await page.reload();
+ await saved();
+ await expect(page.getByText('Counted 0')).toBeVisible();
+ await expect(page.getByTestId('inventory-acquisition')).toHaveCount(0);
+ await area('Garage').click();
+ await expect(page.getByText('Counted 10')).toBeVisible();
+ await expect(page.getByTestId('inventory-acquisition')).toHaveCount(1);
+ await expect(page.getByRole('button', {name:'Recurring need in Shopping'})).toBeVisible();
+ await page.getByRole('button', {name:'Record count for Batteries'}).click();
+ await page.getByLabel('Inventory quantity').fill('12');
+ await page.getByRole('button', {name:'Save count'}).click();
+ await saved();
+ await page.reload();
+ await saved();
+ await area('Garage').click();
+ await expect(page.getByText('Counted 12')).toBeVisible();
+ await expect(page.getByTestId('inventory-acquisition')).toContainText('2 purchased');
+});

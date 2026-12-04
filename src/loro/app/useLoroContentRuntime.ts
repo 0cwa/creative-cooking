@@ -7,6 +7,7 @@ import {projectLocalCooking} from '../domain/app-projection.mjs';
 import {planRecipeRestore,readRecipeHistory as recipeHistory} from '../domain/recipe-history.mjs';
 import {projectPersonal} from '../domain/personal-codec.mjs';
 import {planPersonalAction} from './personal-actions.mjs';
+import {planInventoryAction} from './inventory-actions.mjs';
 import {planPantryAction} from './pantry-actions.mjs';
 import {planRecipeAction} from './recipe-actions.mjs';
 import {planShoppingAction} from './shopping-actions.mjs';
@@ -17,7 +18,7 @@ function historyContext(scope:any) {
  const {scopeId,branchHead,documentId,documentGeneration,epochId}=scope;
  return JSON.stringify([scopeId,branchHead,documentId,documentGeneration,epochId]);
 }
-async function readCooking(workspace:any):Promise<Pick<PersistedState,'recipes'|'pantry'|'shopping'|'rememberedPantryPreferences'>&{separateRecipeIds?:string[]}> {
+async function readCooking(workspace:any):Promise<Pick<PersistedState,'recipes'|'pantry'|'shopping'|'inventory'|'rememberedPantryPreferences'>&{separateRecipeIds?:string[]}> {
  return workspace.householdContent
   ? workspace.householdContent.readCooking()
   : projectLocalCooking((await workspace.household.document()).doc);
@@ -73,10 +74,12 @@ export function useLoroContentRuntime(state:PersistedState,setState:Dispatch<Set
   if(unresolved.current){await unresolved.current();unresolved.current=null;}
   const before=committed.current;if(!before)throw Error('The local workspace has not opened.');
   const shoppingChanged=!same(before.shopping,target.shopping);
+  const inventoryChanged=!same(before.inventory,target.inventory);
   const pantryChanged=!same(before.pantry,target.pantry),recipesChanged=!same(before.recipes,target.recipes);
   const personalChanged=['chatMessages','chatHistory','activeConversationId','mealContext','settings'].some(k=>!same(before[k as keyof PersistedState],target[k as keyof PersistedState]));
-  if((shoppingChanged&&(recipesChanged||personalChanged))||(!shoppingChanged&&[pantryChanged,recipesChanged,personalChanged].filter(Boolean).length>1))throw Error('This local preview cannot save this combined change yet.');
-  if(!shoppingChanged&&!pantryChanged&&!recipesChanged&&!personalChanged)return;
+  const categories=[shoppingChanged||pantryChanged,inventoryChanged,recipesChanged,personalChanged];
+  if(categories.filter(Boolean).length>1)throw Error('This local preview cannot save this combined change yet.');
+  if(!categories.some(Boolean))return;
   let recipeId:string|undefined,recipeBefore=null,recipeAfter=null;
   if(recipesChanged){
    const original=new Map(before.recipes.map(recipe=>[recipe.id,recipe]));
@@ -91,6 +94,7 @@ export function useLoroContentRuntime(state:PersistedState,setState:Dispatch<Set
   if(saved)commands=saved.commands;else {const {doc}=recipeId===undefined?await runtime.document():await readRecipeDocument(workspace,recipeId);
   if(shoppingChanged)commands=planShoppingAction({doc,before:before.shopping,after:target.shopping,pantryBefore:before.pantry,pantryAfter:target.pantry,actionId,author:workspace.deviceId,at});
   else if(personalChanged)commands=planPersonalAction({doc,before,after:target,actionId});
+  else if(inventoryChanged)commands=planInventoryAction({doc,before:before.inventory??[],after:target.inventory??[],actionId,author:workspace.deviceId,at});
   else if(pantryChanged)commands=planPantryAction({doc,before:before.pantry,after:target.pantry,actionId,author:workspace.deviceId,at});
   else commands=planRecipeAction({doc,before:recipeBefore,after:recipeAfter,actionId,author:workspace.deviceId,at});
   actionIds.current.set(key,{id:actionId,commands});}
