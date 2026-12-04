@@ -54,13 +54,20 @@ export function replayCommandsFixtureOnly({LoroDoc,checkpoint,records,excludedEf
 export function replayCommands() { throw Error('INSUFFICIENT_EVIDENCE'); }
 
 /** Reconstruct only from envelopes committed by this runtime and its trusted checkpoint. */
-export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=[],verifyCheckpointHistory=false}) {
+export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=[],verifyCheckpointHistory=false,useDraftRotationSeed=false}) {
  const same=(a,b)=>JSON.stringify(Array.from(bytes(a)))===JSON.stringify(Array.from(bytes(b)));
  const required=r=>{if(!r.ok)throw Error(typeof r.error==='string'?r.error:r.error.code);return r.value;};
  if(!runtime || !(checkpoint instanceof Uint8Array) || checkpoint.length>MAX_BYTES || !dense(excludedEffectIds) || excludedEffectIds.length>LIMIT || !excludedEffectIds.every(x=>typeof x==='string'&&x) || new Set(excludedEffectIds).size!==excludedEffectIds.length) throw Error('MALFORMED_REPLAY');
- const {expectedAuthority,signingKeyRefs}=await runtime.authorization();
+ const {expectedAuthority,signingKeyRefs,pairedSeed}=await runtime.authorization();
+ if(useDraftRotationSeed){
+  const selected=runtime.authority?.draftRotation?.resolved?.state?.events.at(-1);
+  if(selected?.rotation?.manifest?.version!==7||selected.rotation.grant.eventHash!==runtime.scope.branchHead||
+     !pairedSeed||excludedEffectIds.length)throw Error('SOURCE_PROVENANCE_REQUIRED');
+  verifyCheckpointHistory=true;
+ }
  const scope=runtime.scope, outbound=required(await runtime.storage.listOutboundObjects(scope.scopeId)), inbox=required(await runtime.storage.listStagedInbox(scope.scopeId));
- const seed=typeof runtime.storage.readProjectionSeed==='function'?required(await runtime.storage.readProjectionSeed(expectedAuthority,scope.documentId)):null;
+ const seed=useDraftRotationSeed?pairedSeed:typeof runtime.storage.readProjectionSeed==='function'?
+  required(await runtime.storage.readProjectionSeed(expectedAuthority,scope.documentId)):null;
  const objects=[],decoder=new TextDecoder('utf-8',{fatal:true});
  const authenticatedUpdates=[];
  let size=checkpoint.length+(seed?.snapshot.length??0);
@@ -75,8 +82,10 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
   objects.push({id,bytes});
  }
  for(const row of outbound)if(row.branchHead===scope.branchHead&&row.epochId===scope.epochId)include(row.objectId,row.bytes);
- for(const item of inbox)if(required(await runtime.storage.getInboxApplication(scope.scopeId,item.itemId)))include(item.itemId,item.bytes);
+ for(const item of inbox)if(required(await runtime.storage.getInboxApplication(scope.scopeId,item.itemId,useDraftRotationSeed?item.bytes:undefined)))include(item.itemId,item.bytes);
  const {doc:original,storedBytes}=await runtime.document(),entries=[],identities=new Map(),effects=new Set();
+ if(useDraftRotationSeed&&(storedBytes?.length!==checkpoint.length||
+    !checkpoint.every((byte,index)=>byte===storedBytes[index])))throw Error('SOURCE_CHANGED');
  const excludedRecipeCopies=new Set(),excluded=new Set(excludedEffectIds);
  let verifyRecipeSource;
 
@@ -89,6 +98,17 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
   runtime.assertRecipeCommand(command,{replay:true});
   if(command.data.author!==undefined && command.data.author!==h.authorDevice) throw Error('INVALID_AUTHORITY');
   if(command.effectId!==h.semanticEffectIds[0] || meta.peer!==scope.authorPeers[h.authorDevice] || !same(meta.predecessors,h.predecessorRefs)) throw Error('MALFORMED_UPDATE');
+  if(useDraftRotationSeed){
+   // The retained log includes staged and other-generation objects. Only an
+   // exact local commit or completed import can extend the signed v7 seed.
+   if(![2,3,4].includes(h.version)||command.data.recipeSource)throw Error('SOURCE_PROVENANCE_REQUIRED');
+   const source=required(await runtime.storage.readDisclosureSource(scope.scopeId,command.effectId));
+   if(!source||source.documentId!==scope.documentId||source.checkpoint!==scope.branchHead||
+      source.objectId!==object.id||source.commandId!==command.commandId||
+      source.envelope.length!==object.bytes.length||
+      !source.envelope.every((byte,index)=>byte===object.bytes[index]))throw Error('SOURCE_PROVENANCE_REQUIRED');
+  }
+
   let prior;try{prior=original.forkAt(meta.frontiers);}catch{throw Error('INSUFFICIENT_EVIDENCE');}
   const check=prior.forkAt(meta.frontiers),start=check.oplogVersion(),status=check.import(update);
   if(status.pending?.size)throw Error('INSUFFICIENT_EVIDENCE');
@@ -120,8 +140,9 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
   entries.push({authorDevice:h.authorDevice,command,sourcePeer:meta.peer,sourceCounter:runtime.decodeImportBlobMeta(update,true).partialStartVersionVector.toJSON().get(meta.peer)??0,prior:new Set(Object.keys(prior.getMap('domain-effects').toJSON()))});
  }
  const seedDoc=new runtime.LoroDoc(),seedIds=new Map();if(seed){seedDoc.import(seed.snapshot);for(const x of seed.seed.identities)seedIds.set(x.effectId,x.commandId)}
+ let authenticated;
  if(verifyCheckpointHistory){
-  const authenticated=new runtime.LoroDoc();
+  authenticated=new runtime.LoroDoc();
   const imports=seed?[seed.snapshot,...authenticatedUpdates]:authenticatedUpdates;
   if(imports.length&&authenticated.importBatch(imports).pending?.size)throw Error('INSUFFICIENT_EVIDENCE');
   const provider=runtime.authority.provider;
@@ -130,7 +151,7 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
  }
  const base=new runtime.LoroDoc();
  if(checkpoint.length){
-  base.import(checkpoint);
+  if(base.import(checkpoint).pending?.size&&useDraftRotationSeed)throw Error('INSUFFICIENT_EVIDENCE');
   // forkAt may merge adjacent Loro changes. The exact snapshot read by this
   // runtime already pins the checkpoint without comparing those change groups.
   const isStored=storedBytes?.length===checkpoint.length && checkpoint.every((byte,index)=>byte===storedBytes[index]);
@@ -149,6 +170,12 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
  for(const [id,marker] of Object.entries(markers)){if(marker.version===3)continue;const source=identities.get(marker.command.commandId);if(!source || source.effectId!==id || !same(source,marker.command))throw Error('INSUFFICIENT_EVIDENCE');}
  for(const [id,marker] of Object.entries(original.getMap('domain-effects').toJSON())) if(marker?.version===3 ? (!seed||marker.seedId!==seed.seed.seedId||marker.commandId!==seedIds.get(id)) : (marker?.version!==2 || !marker?.command || !effects.has(id))) throw Error('INSUFFICIENT_EVIDENCE');
  for(const e of entries)if(seedIds.has(e.command.effectId)||[...seedIds.values()].includes(e.command.commandId))throw Error('CONFLICT');
+ if(useDraftRotationSeed){
+  // Recovery carries the complete authenticated state forward. Use the
+  // signed Loro history to preserve concurrent values and operation ordering.
+  if(!same((await runtime.authorization()).expectedAuthority,expectedAuthority))throw Error('INVALID_AUTHORITY');
+  return {doc:authenticated,applied:entries.map(({authorDevice,command})=>({authorDevice,command})),held:[]};
+ }
  const pending=new Map(entries.map(e=>[e.command.effectId,e])),applied=[],held=[],branches=new Map();
  for(const id of excluded){const e=pending.get(id);if(e){const {prior,sourcePeer,sourceCounter,...record}=e;held.push({...record,reason:'EXCLUDED'});pending.delete(id);}}
  const out=new runtime.LoroDoc();

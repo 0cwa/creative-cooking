@@ -28,12 +28,16 @@ export async function preparePolicyProjection({runtime,service,provider,seedId,p
  const projected=projectCurrentSeed({LoroDoc:runtime.LoroDoc,source:selectedSource?.bytes??doc.export({mode:'snapshot'}),seedId,peerId,includeLocalMapping:true,schemaVersion:version===4?4:1,omittedRecipeIds,childRecipeIngredients}),verify=createSourceVerifier({runtime,service,context,allowIncomplete:version>=3,selectedDocument:selectedSource&&runtime.recipeId!==null?doc:null,selectedSeedEffects});
  return assemblePolicyProjection({scope:runtime.scope,revision,projected,verify,service,context,provider,version});
 }
-/** Reproject an authenticated rotation seed before its document has local edits. */
+/** Reproject a retained rotation member and any authenticated later edits. */
 export function prepareRetainedPolicyProjection({runtime,captured,member,provider,seedId,peerId,omittedRecipeIds,childRecipeIngredients}){
  const {seed:previous,policyBundle}=member;
- if(!captured.bytes||captured.revision!==0||!equal(Array.from(previous.snapshot),Array.from(captured.bytes)))throw Error('SOURCE_PROVENANCE_REQUIRED');
+ const {rotationProvenance}=captured;
+ if(!captured.bytes||member.documentId!==runtime.scope.documentId||
+    (!rotationProvenance&&(captured.revision!==0||!equal(Array.from(previous.snapshot),Array.from(captured.bytes)))))
+  throw Error('SOURCE_PROVENANCE_REQUIRED');
  const projected=projectCurrentSeed({LoroDoc:runtime.LoroDoc,source:captured.bytes,seedId,peerId,includeLocalMapping:true,
   schemaVersion:4,omittedRecipeIds,childRecipeIngredients});
+ if(rotationProvenance)return assemblePolicyProjection({scope:runtime.scope,revision:captured.revision,projected,provider,version:4,...rotationProvenance});
  const effects=new Map((policyBundle?.entries??[]).map(entry=>[entry.effectId,entry]));
  const policies=new Map((policyBundle?.policies??[]).map(record=>[record.policyHash,record]));
  const verify=effectId=>{

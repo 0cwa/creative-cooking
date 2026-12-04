@@ -202,7 +202,7 @@ export async function prepareCurrentDocumentSet({runtime,service,item,allocateSe
 export async function prepareAdultRemovalProjection({runtime,service,destination,allocateSeed,publicRotation=false}) {
   destination=structuredClone(destination);
   const {provider,rootPin:pin}=runtime.authority;
-  const {sources,signed,guard}=await observeSelectedSourceSet(runtime,{publicRotation});
+  const {sources,signed,guard}=await observeSelectedSourceSet(runtime,{publicRotation,service});
   const {selected:parent,nodes}=await verifySelectedSourceSet({storage:runtime.storage,
     scope:guard.expectedAuthority.scope,pin,provider,signed,publicRotation});
   if (!exact(destination,['parentHead','documentId','epochId','generation']) ||

@@ -1,3 +1,4 @@
+import {createSourceVerifier} from '../disclosure/source-proof.mjs';
 import {openSelectedRecipeCatalog,openShoppingRecipeCatalog} from '../app/selected-recipe-catalog.mjs';
 import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
 import {domain} from '../authority/validator.mjs';
@@ -94,19 +95,31 @@ export async function verifySelectedSourceSet({storage,scope,pin,provider,signed
 
 const visible = doc => Object.fromEntries(Object.entries(doc.toJSON()).filter(([,value]) => Object.keys(value).length));
 
-async function authenticateSource(runtime,bytes,doc,verifyCheckpointHistory,publicRotation) {
+async function authenticateSource(runtime,bytes,doc,{verifyCheckpointHistory,publicRotation,service,expectedAuthority}) {
   if (bytes === null) return;
-  if(publicRotation&&runtime.authority.draftRotation){
+  const draftRotation=publicRotation&&runtime.authority.draftRotation;
+  if(draftRotation){
     const {snapshot}=((await runtime.authorization()).pairedSeed??{});
     if(snapshot?.length===bytes.length&&snapshot.every((byte,index)=>byte===bytes[index]))return;
   }
-  const replay = await replayAuthenticated({runtime,checkpoint:bytes,verifyCheckpointHistory});
+  const replay = await replayAuthenticated({runtime,checkpoint:bytes,verifyCheckpointHistory,useDraftRotationSeed:!!draftRotation});
   if (replay.held.length || !same(visible(doc),visible(replay.doc))) throw Error('INCOMPLETE_SOURCE');
+  if(draftRotation){
+    if(!service)throw Error('SOURCE_PROVENANCE_REQUIRED');
+    const context=await service.authority();
+    if(!same(context.resolved.expectedAuthority,expectedAuthority))throw Error('STALE_AUTHORITY');
+    const verify=createSourceVerifier({runtime,service,context,allowIncomplete:true,selectedDocument:doc});
+    for(const {command} of replay.applied){
+      const proof=await verify(command.effectId);
+      if(!same(command,proof.command))throw Error('SOURCE_PROVENANCE_REQUIRED');
+    }
+    return {verify,service,context};
+  }
 }
 
 /** Capture and authenticate the complete source set, then recheck every
  * document and catalog entry together before returning the signed observation. */
-export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=false,publicRotation=false}={}) {
+export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=false,publicRotation=false,service}={}) {
   const catalog = await openSelectedRecipeCatalog(runtime,undefined,MAX_SELECTED_CHILDREN);
   const {binding,expectedAuthority,parent,entries,catalogRevision,children} = catalog;
   const {provider,rootPin} = runtime.authority;
@@ -116,15 +129,16 @@ export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=
   if(admitted.length+entries.length>MAX_SELECTED_CHILDREN || admitted.some(member=>entries.some(entry=>entry.recipeId===member.recipeId||entry.documentId===member.documentId)))throw Error('CONFLICT');
   const guard = {binding,expectedAuthority,catalogRevision,...(auth.members?{members:[]}:{}),root:parent.storedBytes === null ? null :
     {documentId:binding.sourceDocumentId,revision:parent.revision,bytes:parent.storedBytes},entries};
-  await authenticateSource(runtime,parent.storedBytes,parent.doc,verifyCheckpointHistory,publicRotation);
+  const proofOptions={verifyCheckpointHistory,publicRotation,service,expectedAuthority};
+  const rootProvenance=await authenticateSource(runtime,parent.storedBytes,parent.doc,proofOptions);
   const manifestChildren = [];
-  const sources = [{runtime,revision:parent.revision,bytes:parent.storedBytes,doc:parent.doc}];
+  const sources = [{runtime,revision:parent.revision,bytes:parent.storedBytes,doc:parent.doc,...(rootProvenance?{rotationProvenance:rootProvenance}:{})}];
   entries.sort((left,right) => left.recipeId < right.recipeId ? -1 : 1);
   for (const entry of entries) {
     const childRuntime = await runtime.forRecipe(entry.recipeId);
     const {doc}=children.get(entry.recipeId);
-    await authenticateSource(childRuntime,entry.bytes,doc,verifyCheckpointHistory,publicRotation);
-    sources.push({runtime:childRuntime,revision:entry.revision,bytes:entry.bytes,doc});
+    const rotationProvenance=await authenticateSource(childRuntime,entry.bytes,doc,proofOptions);
+    sources.push({runtime:childRuntime,revision:entry.revision,bytes:entry.bytes,doc,...(rotationProvenance?{rotationProvenance}:{})});
     manifestChildren.push({recipeId:entry.recipeId,documentId:entry.documentId,revision:entry.revision,
       checkpointHash:await sourceSnapshotHash(provider,entry.bytes),creationEffectId:entry.effectId,
       creationObjectId:entry.objectId,creationParentRevision:entry.sourceRevision});
@@ -135,9 +149,9 @@ export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=
     capturedBytes+=child.storedBytes.length;
     if(child.storedBytes.length>MAX_SELECTED_SOURCE_BYTES||capturedBytes>MAX_SELECTED_SET_BYTES)throw Error('TOO_LARGE');
     const childRuntime=await runtime.forRecipe(member.recipeId);
-    await authenticateSource(childRuntime,child.storedBytes,child.doc,verifyCheckpointHistory,publicRotation);
+    const rotationProvenance=await authenticateSource(childRuntime,child.storedBytes,child.doc,proofOptions);
     guard.members.push({recipeId:member.recipeId,documentId:member.documentId,revision:child.revision,bytes:child.storedBytes});
-    sources.push({runtime:childRuntime,revision:child.revision,bytes:child.storedBytes,doc:child.doc,admitted:true});
+    sources.push({runtime:childRuntime,revision:child.revision,bytes:child.storedBytes,doc:child.doc,admitted:true,...(rotationProvenance?{rotationProvenance}:{})});
     manifestChildren.push({recipeId:member.recipeId,documentId:member.documentId,revision:child.revision,
       checkpointHash:await sourceSnapshotHash(provider,child.storedBytes),creationEffectId:null,creationObjectId:null,creationParentRevision:null});
   }

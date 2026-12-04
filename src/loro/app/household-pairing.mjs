@@ -45,7 +45,7 @@ export function householdPairing({
     ...authority, name, sodium, master, sessionStore:store, deviceId, runtime, service, keys:pins, LoroDoc,
     withSecrets, localKeys:keys, adultId, prepareJoinedSequences, finalizeJoinedSequences
   });
-  const revocation=householdRevocation({...preparation,master,runtime,signingKey,wrappingPublicKey,withSecrets,LoroDoc,sha256});
+  const revocation=householdRevocation({...preparation,master,runtime,service,signingKey,wrappingPublicKey,withSecrets,LoroDoc,sha256});
   const adultRemoval=householdAdultRemoval({...member,sodium,runtime,service,signingKey,randomUUID,revocation,keys,withSecrets,LoroDoc});
   const draftRotation=householdDraftRotation({...member,sodium,runtime,signingKey,randomUUID,revocation,keys,withSecrets,LoroDoc});
   const readmission=continuity&&householdReadmission({...authority,sodium,runtime,rotation:revocation,withSecrets,

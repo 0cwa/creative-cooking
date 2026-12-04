@@ -20,12 +20,22 @@ export function createSourceVerifier({runtime,service,context,allowIncomplete=fa
    // Load activated-branch verification only when needed, avoiding crypto initialization during static rendering.
    if(localEditContext){const {activatedPolicyEditSource}=await import('../app/activated-policy-source.mjs');return activatedPolicyEditSource(localEditContext,runtime,service,effect)}
    if(verified.has(effect))return verified.get(effect);if(visiting.has(effect)||visiting.size+verified.size>=256)throw Error('SOURCE_PROVENANCE_REQUIRED');visiting.add(effect);
-   const rotationEntry=runtime.authority?.draftRotation&&context.resolved.members
-     .find(member=>member.documentId===scope.documentId)?.policyBundle?.entries.find(entry=>entry.effectId===effect);
+   const rotationMember=runtime.authority?.draftRotation&&context.resolved.members
+     .find(member=>member.documentId===scope.documentId);
+   const rotationEntry=rotationMember?.policyBundle?.entries.find(entry=>entry.effectId===effect);
    if(rotationEntry){
     if(!allowIncomplete)throw Error('SOURCE_MAPPING_UNVERIFIED');
     for(const hash of rotationEntry.policyHashes)await service.validateStored(hash,context);
     const result={policies:rotationEntry.policyHashes,incomplete:true};
+    if(selectedDocument){
+     const {seed}=rotationMember;
+     const identity=seed.identities.find(row=>row.effectId===effect);
+     const marker=selectedDocument.getMap('domain-effects').get(effect);
+     if(!identity||!equal(canonical(marker),canonical({
+      version:3,seedId:seed.seedId,effectId:effect,commandId:identity.commandId
+     })))throw Error('INVALID_SEED_PROOF');
+     Object.assign(result,{seedId:seed.seedId,sourceDependencies:[]});
+    }
     visiting.delete(effect);verified.set(effect,result);return result;
    }
    const copied=!selectedDocument&&runtime.storage.readOwnDeviceCookingSource&&must(await runtime.storage.readOwnDeviceCookingSource(context.resolved.expectedAuthority,scope.documentId,effect));

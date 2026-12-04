@@ -1413,13 +1413,14 @@ test('SQLite registered readmission consumes its challenge atomically, rolls bac
  });
 });
 
-test('imported archive readmits a fresh device to the selected recipe set after restart',async()=>{
+test('imported archive recovers signed edits to the rotated recipe set after restart',async()=>{
  const {initializePersonalAuthority,personalRootPin}=await import('../authority/personal.mjs');
  const {workspaceRecovery}=await import('./workspace-recovery.mjs');
  const {workspaceRecoveryImport}=await import('./workspace-recovery-import.mjs');
  const {joinedHouseholdAuthority}=await import('./joined-household-authority.mjs');
  const {householdReceiverIds}=await import('./household-transfer.mjs');
  const {bindHouseholdContent}=await import('./household-content.mjs');
+ const {cookingFiles}=await import('./cooking-file.mjs');
  await withRotationFixture({owners:{alpha:'alpha',beta:'beta',gamma:'gamma'},
   policy:{kind:'fixed',fixedCount:2},guest:'fresh'},async([a,b,c,fresh],_root,pin)=>{
   const originalScope={kind:'household',id:'existing-kitchen'};
@@ -1482,6 +1483,8 @@ test('imported archive readmits a fresh device to the selected recipe set after 
   async function mount(p,opened){
    const mounted=await openWorkspaceHouseholdRuntime({...opened,storage:p.storage,pin,provider:p.provider,
     sodium,LoroDoc,decodeImportBlobMeta,keys:p.keys(),signing:{...p.signing,publicKey:p.signingKey}});
+   if(p!==fresh)mounted.disclosure=disclosureService({storage:p.storage,scope,rootPin:pin,provider:p.provider,deviceId:p.deviceId,
+    draftRotation:{...mounted.authority.draftRotation.options,LoroDoc}});
    await p.configureRecovery(pin,mounted);
    return mounted;
   }
@@ -1490,6 +1493,25 @@ test('imported archive readmits a fresh device to the selected recipe set after 
    await mount(survivor,await resolveOriginalHousehold({storage:survivor.storage,scope,pin,provider:survivor.provider,
     deviceId:survivor.deviceId,sodium,LoroDoc,paired:{keys:survivor.keys(),useWrapping:survivor.withWrapping}}));
   }
+  const soup=await a.runtime.forRecipe('soup');
+  soup.disclosure=a.runtime.disclosure;
+  const seedRecipe=(await soup.document()).doc.getMap('recipe-index').get('soup');
+  const recipeEdit='recovery-v7-title';
+  const afterTitle='Soup after rotation';
+  assert.equal((await apply(soup,10,'recipe-field',recipeEdit,
+   {recipeId:'soup',field:'title',value:afterTitle,author:a.deviceId,at},[seedRecipe])).outcome.state,'saved');
+
+  const seedPantry=(await b.runtime.document()).doc.getMap('pantry-index').get('salt');
+  const pantryEdit='recovery-v7-pantry';
+  const afterPantry='Smoked sea salt';
+  assert.equal((await apply(b.runtime,10,'pantry-field',pantryEdit,
+   {itemId:'salt',field:'name',value:afterPantry,author:b.deviceId,at},[seedPantry])).outcome.state,'saved');
+  const files=p=>cookingFiles({runtime:p.runtime,service:p.runtime.disclosure,recipeCatalogVersion:1,allowRecipeSources:false});
+  const [{objectId:pantryObject}]=await files(b).list();
+  await files(a).receive(await files(b).download(pantryObject));
+  assert.equal((await soup.document()).doc.getMap('recipe:soup').get('title'),afterTitle);
+  assert.deepEqual(projectCooking((await a.runtime.document()).doc).pantry.map(item=>item.name),[afterPantry]);
+
   const importing=()=>workspaceRecoveryImport({sodium,run:fresh.storage.recoveryTransaction,storage:fresh.storage,
    master:fresh.master,masterId:'device-master',keys:fresh.keys(),LoroDoc,deviceId:fresh.deviceId,lock:use=>use()});
   await importing().restore(archive.archive,archive.code);
@@ -1508,7 +1530,27 @@ test('imported archive readmits a fresh device to the selected recipe set after 
   const request=await recipient().request({householdId:scope.id,sponsorParent:sponsor,explicit:true});
   const challenge=await author.issue({request,explicit:true});
   const response=await recipient().answer({householdId:scope.id,message:challenge,explicit:true});
-  let decision=await author.prepare({response,bindings:[await approver.binding()],explicit:true});
+  const bindings=[await approver.binding()];
+  const prepare=()=>author.prepare({response,bindings,explicit:true});
+  const sourceKey=JSON.stringify(['disclosure-source',scope.id,recipeEdit]);
+  const source=a.rows().find(row=>row.key===sourceKey);
+  assert.ok(source);
+  a.deleteRow(sourceKey);
+  const missingSource=a.rows();
+  try{
+   await assert.rejects(prepare,/SOURCE_PROVENANCE_REQUIRED/);
+   assert.deepEqual(a.rows(),missingSource);
+  }finally{a.insertRow(source.key,source.value);}
+  const objectKey=JSON.stringify(['object',scope.id,(await files(a).list())[0].objectId]);
+  const object=a.rows().find(row=>row.key===objectKey);
+  assert.ok(object);
+  a.deleteRow(objectKey);
+  const missingObject=a.rows();
+  try{
+   await assert.rejects(prepare,/INSUFFICIENT_EVIDENCE|CORRUPT/);
+   assert.deepEqual(a.rows(),missingObject);
+  }finally{a.insertRow(object.key,object.value);}
+  let decision=await prepare();
   assert.equal(decision.proposal.manifest.version,8);
   assert.deepEqual(decision.proposal.manifest.entries.map(e=>e.recipeId),[null,'broth','soup']);
   decision=await author.approve(confirm(decision));
@@ -1553,8 +1595,15 @@ test('imported archive readmits a fresh device to the selected recipe set after 
   assert.deepEqual(fresh.rows(),beforeUnsupportedWrite);
   const cooking=await content.readCooking();
   assert.deepEqual(cooking.separateRecipeIds,['broth','soup']);
-  assert.deepEqual(cooking.recipes.map(recipe=>recipe.title),['broth','soup']);
-  assert.deepEqual(cooking.pantry.map(item=>item.name),['Sea salt']);
+  assert.deepEqual(cooking.recipes.map(recipe=>recipe.title),['broth',afterTitle]);
+  assert.deepEqual(cooking.pantry.map(item=>item.name),[afterPantry]);
+  const members=(await runtime.authorization()).members;
+  for(const recipeId of [null,'soup']){
+   const {policyBundle}=members.find(member=>member.recipeId===recipeId);
+   assert.equal(policyBundle.sourceRevision,1);
+   assert.ok(policyBundle.entries.length);
+   assert.ok(policyBundle.entries.every(entry=>entry.incomplete));
+  }
   assert.deepEqual(fresh.rows().filter(({key})=>JSON.parse(key).includes(originalScope.id)),originalRows);
   assert.equal((await recipient().installed())[0].acceptedHead,publication.acceptedHead);
   await assert.rejects(()=>fresh.keys().useIdentity(keyIdentity(fresh.deviceId,'old-epoch'),()=>{}),/NOT_FOUND/);
