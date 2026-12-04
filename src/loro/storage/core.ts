@@ -64,6 +64,11 @@ type PolicySetReceipt = {version:1;provenance?:PolicyProvenance;expected:Pairing
 const validPolicyProvenance = (v:any):v is PolicyProvenance => fields(v,['statement','signature']) && v.statement instanceof Uint8Array && v.statement.length>0 && v.statement.length<=MAX_SELECTED_SET_BYTES && hexOf(v.signature,128);
 const validPolicySetReceipt = (v:any):v is PolicySetReceipt => (fields(v,['version','expected','next','targets']) || fields(v,['version','expected','next','targets','provenance']) && validPolicyProvenance(v.provenance)) && v.version===1 && validatePairingAuthority(v.expected).ok && validatePairingAuthority(v.next).ok && v.expected.scope.kind==='household' && sameRecord(v.expected.scope,v.next.scope) && v.next.revision===v.expected.revision+1 && v.expected.acceptedParent!==v.next.acceptedParent && denseArray(v.targets,(x:any)=>fields(x,['targetDocumentId','operationId','identity']) && validId(x.targetDocumentId) && validId(x.operationId) && validLocalIdentity(x.identity) && x.identity.purpose==='data' && sameRecord(x.identity.scope,v.expected.scope)) && v.targets.length>0 && v.targets.length<=MAX_SELECTED_CHILDREN+1 && new Set(v.targets.map((x:any)=>x.targetDocumentId)).size===v.targets.length && new Set(v.targets.map((x:any)=>x.operationId)).size===v.targets.length && new Set(v.targets.map((x:any)=>x.identity.epochId)).size===v.targets.length && v.targets.every((x:any)=>x.identity.deviceId===v.targets[0].identity.deviceId);
 export type TransactionRunner = <T>(write: boolean, body: (tx: Tx) => Promise<T>) => Promise<T>;
+type RecipeRecoveryRecipientGuard = {
+  recoveryRequest?: HouseholdReadmissionRequest;
+  recoveryRegistration?: Pick<NonNullable<ProjectionPublication['recovery']>, 'owner' | 'bindingHash' | 'generation'>;
+};
+
 const key = (...parts: string[]) => JSON.stringify(parts);
 const conflict = (): never => { throw new StorageFailure('CONFLICT'); };
 export class StorageFailure extends Error { readonly code: StorageError; constructor(code: StorageError) { super(code); this.code = code; } }
@@ -1142,11 +1147,11 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
   async commitAdultRemovalRecipient(input:AdultRemovalRecipient) {
     return this.commitDocumentSetRotationRecipient(input,'adult-removal');
   }
-  async commitDraftRotationRecipient(input:AdultRemovalRecipient,recoveryRequest?:HouseholdReadmissionRequest) {
+  async commitDraftRotationRecipient(input:AdultRemovalRecipient,recovery?:RecipeRecoveryRecipientGuard) {
     if(input?.version!==2)return fail('MALFORMED');
-    return this.commitDocumentSetRotationRecipient(input,'draft-rotation',recoveryRequest&&snapshot(recoveryRequest));
+    return this.commitDocumentSetRotationRecipient(input,'draft-rotation',recovery&&snapshot(recovery));
   }
-  private async commitDocumentSetRotationRecipient(input:AdultRemovalRecipient,kind:'adult-removal'|'draft-rotation',recoveryRequest?:HouseholdReadmissionRequest) {
+  private async commitDocumentSetRotationRecipient(input:AdultRemovalRecipient,kind:'adult-removal'|'draft-rotation',recovery?:RecipeRecoveryRecipientGuard) {
     input=snapshot(input);
     if(!validAdultRemovalRecipient(input))return fail('MALFORMED');
     const {expected,next,operationId,documents}=input, scope=expected.scope.id;
@@ -1154,7 +1159,13 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       const authority=key('pairing-authority','household',scope), receipt=key(kind+'-recipient',scope,operationId);
       const catalog=key('projection-document-set',scope,next.acceptedParent);
       if(!sameRecord(await tx.get(authority),expected)||await tx.get(receipt)!==undefined||await tx.get(catalog)!==undefined)conflict();
+      const {recoveryRequest,recoveryRegistration}=recovery??{};
       if(recoveryRequest&&!sameRecord(await tx.get(key('recovery-install','readmission-request',scope,input.recipientDeviceId)),recoveryRequest))conflict();
+      if(recoveryRegistration){
+        const {owner,bindingHash,generation}=recoveryRegistration,checked=await readContinuityHead(tx,scope,owner);
+        if(!checked.ok)return corrupt();
+        if(checked.value?.head.bindingHash!==bindingHash||checked.value?.head.generation!==generation)conflict();
+      }
       for(const d of documents)if(await tx.get(key('document-owner',scope,d.documentId))!==undefined||
         await tx.get(key('document',scope,d.documentId))!==undefined||await tx.get(key('projection-document',scope,d.documentId))!==undefined)conflict();
       for(const {localKey} of documents)if((await installLocalKey(tx,localKey.record,localKey.catalog)).replayed)conflict();
