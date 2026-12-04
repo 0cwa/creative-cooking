@@ -834,6 +834,16 @@ test('frozen selected retention holds a shopping copy when its recipe field is e
  await assert.rejects(()=>draftSponsor.prepare({draftId:saved.draftId,bindings:[draftBinding],explicit:true}));
  await assert.rejects(()=>publishDraftRotation(publishArgs));
  assert.deepEqual(a.rows(),afterEdit);
+ await t.test('survivors edit and exchange against the signed rotation after restart',async()=>{
+  const {assertWritableDraftRotation}=await import('./draft-rotation-writable-test.mjs');
+  const signing={...recipientMount.signing,operationId:'recipient-signing'};
+  const keys=Object.assign(Object.create(recipientKeys),{use:(op,id,use)=>op===signing.operationId
+   ? use(c.signingTestKey.privateKey):recipientKeys.use(op,id,use)});
+  await assertWritableDraftRotation({mountSponsor:()=>mountRotation({...sponsorMount,storage:reconnected}),
+   mountRecipient:()=>mountRotation({...recipientMount,keys,signing}),staleSponsor:publisher,removed:b.runtime,
+   oldUpdate:suspectEdit,policyHash:acceptedPolicy.policyHash,
+   releaseAgain:async()=>assert.deepEqual(await sponsorReadOnly.exportFile({operationId:'retention-revoke',recipientDeviceId:c.deviceId}),frame)});
+ });
 });
 
 test('mounted admission rule stages a signed recipe set',async t=>{

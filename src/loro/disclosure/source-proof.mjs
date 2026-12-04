@@ -20,6 +20,14 @@ export function createSourceVerifier({runtime,service,context,allowIncomplete=fa
    // Load activated-branch verification only when needed, avoiding crypto initialization during static rendering.
    if(localEditContext){const {activatedPolicyEditSource}=await import('../app/activated-policy-source.mjs');return activatedPolicyEditSource(localEditContext,runtime,service,effect)}
    if(verified.has(effect))return verified.get(effect);if(visiting.has(effect)||visiting.size+verified.size>=256)throw Error('SOURCE_PROVENANCE_REQUIRED');visiting.add(effect);
+   const rotationEntry=runtime.authority?.draftRotation&&context.resolved.members
+     .find(member=>member.documentId===scope.documentId)?.policyBundle?.entries.find(entry=>entry.effectId===effect);
+   if(rotationEntry){
+    if(!allowIncomplete)throw Error('SOURCE_MAPPING_UNVERIFIED');
+    for(const hash of rotationEntry.policyHashes)await service.validateStored(hash,context);
+    const result={policies:rotationEntry.policyHashes,incomplete:true};
+    visiting.delete(effect);verified.set(effect,result);return result;
+   }
    const copied=!selectedDocument&&runtime.storage.readOwnDeviceCookingSource&&must(await runtime.storage.readOwnDeviceCookingSource(context.resolved.expectedAuthority,scope.documentId,effect));
    if(copied&&allowOwnDeviceBaseline&&allowIncomplete){
     for(const hash of copied.policyHashes)await service.validateStored(hash,context);

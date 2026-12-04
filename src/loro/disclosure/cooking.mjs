@@ -22,7 +22,7 @@ export async function commitCookingWithPolicy({runtime,service,input}) {
  const linked=await verifyRecipeSource(validate(input.command));
  const sourceEffects=[...input.command.dependencyEffectIds].sort(),policies=new Set(record?[record.policyHash]:[]),verifySource=createSourceVerifier({runtime,service,context,allowIncomplete:true,allowOwnDeviceBaseline:true});let incomplete=!record;
  for(const id of sourceEffects){const source=linked?.sources.get(id)??await verifySource(id);incomplete||=!!source.incomplete;for(const h of source.policies)policies.add(h)}
- const prepared=await runtime.prepare(input,verifyRecipeSource);if(prepared.previous)throw Error('CONFLICT');
+ const prepared=await runtime.prepare(input,verifyRecipeSource,{withDisclosurePolicy:true});if(prepared.previous)throw Error('CONFLICT');
  const opened=await runtime.codec.openContent(prepared.commit.outbound[0].object.bytes,context.resolved.signingKeyRefs);
  const version=['shopping-item-create','shopping-item-field','shopping-list-field'].includes(input.command.kind)?4:incomplete?3:2;const header={...opened.header,version,disclosurePolicyHash:record?.policyHash??null,disclosurePolicyHashes:[...policies].sort(),sourceEffectIds:sourceEffects,...(version===4?{disclosureIncomplete:incomplete}:incomplete?{disclosureIncomplete:true}:{})};
  const object=await runtime.codec.sealContent(header,opened.value,runtime.keyRef,context.resolved.signingKeyRefs[runtime.scope.authorDevice]);
@@ -128,5 +128,5 @@ export async function commitCookingBatchWithPolicy({runtime,service,operationId,
   const publication=await runtime.recipePublication(items[0].command,commit.expectedAuthority);
   return runtime.storage.commitLocalWithDisclosurePolicy(commit,record?.policyHash??null,expectedActiveHash,publication,recipeSourceReceipts);
  };
- const worker=new OfflineRuntime({storage,codec,LoroDoc:runtime.LoroDoc,decodeImportBlobMeta:runtime.decodeImportBlobMeta,scope:runtime.scope,keyRef:runtime.keyRef,authority:runtime.authority,recipeId:runtime.recipeId,recipeCreation:runtime.recipeCreation});return worker.executeBatch({operationId,items},verifyRecipeSource);
+ const worker=new OfflineRuntime({storage,codec,LoroDoc:runtime.LoroDoc,decodeImportBlobMeta:runtime.decodeImportBlobMeta,scope:runtime.scope,keyRef:runtime.keyRef,authority:runtime.authority,recipeId:runtime.recipeId,recipeCreation:runtime.recipeCreation});return worker.executeBatch({operationId,items},verifyRecipeSource,{withDisclosurePolicy:true});
 }
