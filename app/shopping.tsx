@@ -114,6 +114,7 @@ export default function ShoppingScreen() {
   };
 
   const addManualItem = () => {
+    if (!canEditSharedContent) return;
     if (!selectedList) {
       setMessage('Create a shopping list before adding items.');
       return;
@@ -413,7 +414,9 @@ export default function ShoppingScreen() {
                 <Text style={styles.confirmText}>
                   {canLinkRecipeShopping
                     ? `${addablePreviewRows.length} selected ingredient${addablePreviewRows.length === 1 ? '' : 's'} will be added to ${selectedList?.name ?? 'your selected list'}.`
-                    : 'Adding ingredients from recipes is unavailable in this kitchen. You can add items manually.'}
+                    : canEditSharedContent
+                      ? 'Adding ingredients from recipes is unavailable in this kitchen. You can add items manually.'
+                      : 'Editing shopping lists is unavailable in this kitchen right now.'}
                 </Text>
                 <Pressable
                   accessibilityRole="button"

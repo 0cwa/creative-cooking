@@ -574,7 +574,9 @@ export default function RecipesScreen() {
                     <Text style={styles.shoppingHelp}>
                       {canLinkRecipeShopping
                         ? 'Ingredients marked to buy or missing from Pantry can be added to a shopping list.'
-                        : 'Adding ingredients from recipes is unavailable in this kitchen. You can add items manually.'}
+                        : canEditSharedContent
+                          ? 'Adding ingredients from recipes is unavailable in this kitchen. You can add items manually.'
+                          : 'Editing shopping lists is unavailable in this kitchen right now.'}
                     </Text>
                     <Pressable
                       accessibilityRole="button"
