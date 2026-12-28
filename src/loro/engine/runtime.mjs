@@ -58,7 +58,10 @@ export class OfflineRuntime {
     if(this.authority?.installedSet&&
       (!replay&&(command.kind==='recipe-create')!==!!this.recipeCreation))throw Error('UNSUPPORTED_VERSION');
     if (this.#recipeId !== null && commandRecipeId(command) !== this.#recipeId) throw Error('INVALID_RECIPE_DOCUMENT');
-    if(this.authority?.draftRotation&&command.kind==='recipe-create')throw Error('UNSUPPORTED_VERSION');
+    if(this.authority?.draftRotation&&(command.kind==='recipe-create'||
+      ['shopping-item-create','shopping-item-put'].includes(command.kind)&&
+        (command.data?.recipeId||command.data?.ingredientId||command.data?.recipeSource)||
+      command.kind==='shopping-item-field'&&['recipeId','ingredientId'].includes(command.data?.field)&&command.data?.value))throw Error('UNSUPPORTED_VERSION');
   }
   get #rotation() { return this.authority?.adultRemoval??this.authority?.draftRotation; }
   async authorization() {

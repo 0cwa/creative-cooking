@@ -1372,6 +1372,9 @@ async function joinedRotationScenario(draftRotation){
   assert.equal((await recipient.householdContent.readRecipe('joined-soup')).doc.getMap('recipe:joined-soup').get('title'),'Joined soup');
   if(draftRotation){
    assert.equal(recipient.draftRotationAccess,'sponsor');
+   assert.equal(recipient.householdPairing.readOnly,true);
+   assert.equal(recipient.householdContent.canCreateRecipe,false);
+   assert.equal(recipient.householdContent.canLinkRecipeShopping,false);
    assert.equal((await recipient.householdPairing.draftRotation.status()).head,recipient.household.scope.branchHead);
    assert.deepEqual(await recipient.cookingFiles.list(),[]);
   }else{

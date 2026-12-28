@@ -2255,6 +2255,7 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       const old = await tx.get(key('local',c.scopeId,c.operationId));
       if (old !== undefined) { if (old.inputKey !== k.value || !old.outcome) conflict(); validateOutcome(old.outcome,c.documents); await this.completedLocal(tx,c,k.value); return {ok:true,value:{outcome:old.outcome,replayed:true}}; }
       await this.requireAuthority(tx,c.expectedAuthority);
+      for (const doc of c.documents) if (await this.draftRotationSeed(tx, c.scopeId, doc.documentId)) conflict();
       const outcome = await this.local(tx,c,k.value); this.fault?.('local');
       return {ok:true,value:{outcome,replayed:false}};
     }); } catch (e) { return fail(mapError(e)); }
@@ -2273,7 +2274,10 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     try { return await this.run(true, async tx => {
       const old = await tx.get(key('group',g.groupId));
       if (old !== undefined) { await this.completedGroup(tx,g,old,k.value); return {ok:true,value:{outcomes:old.outcomes,replayed:true}}; }
-      for (const c of g.children) { await this.requireAuthority(tx,c.expectedAuthority); await this.identities(tx,c); }
+      for (const c of g.children) {
+        await this.requireAuthority(tx,c.expectedAuthority); await this.identities(tx,c);
+        for (const doc of c.documents) if (await this.draftRotationSeed(tx, c.scopeId, doc.documentId)) conflict();
+      }
       const outcomes: SavedOutcome[] = [];
       for (const c of g.children) { const ck = storageOperationKey(c,'local'); if (!ck.ok) throw new StorageFailure(ck.error); outcomes.push(await this.local(tx,c,ck.value)); this.fault?.('child'); }
       await tx.put(key('group',g.groupId),{inputKey:k.value,outcomes}); this.fault?.('group');

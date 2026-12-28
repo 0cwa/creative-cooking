@@ -93,3 +93,149 @@ test('joined counter compatibility preserves active sequences and rejects enroll
   expect(result).toEqual({bound:true,downgrade:'ENROLLMENT_CONFLICT',preserved:1,retried:2,
     pending:'INCOMPLETE_ENROLLMENT',failedMigration:'binding write failed',rolledBack:true,migrated:1,migratedRetry:1,rebound:true});
 });
+
+test('joined draft-rotated browser workspace reopens writable with retained bytes and joined counter', async ({page}) => {
+  test.setTimeout(240000);
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const sodium = (await import('libsodium-wrappers')).default;
+    const {openLocalWorkspace} = await import('/src/loro/app/bootstrap.web.ts');
+    const {prepareInitialPolicy, acceptInitialPolicy} = await import('/src/loro/disclosure/setup.mjs');
+    const {domain} = await import('/src/loro/authority/validator.mjs');
+    await sodium.ready;
+    const name = `draft-rot-${crypto.randomUUID()}`, receiverName = `${name}-receiver`;
+    const at = '2026-03-01T00:00:00Z';
+    const request = q => new Promise((resolve, reject) => {
+      q.onsuccess = () => resolve(q.result);
+      q.onerror = () => reject(q.error);
+    });
+    const pantryCmd = (id, itemName, author) => [{
+      version: 1, kind: 'pantry-create', commandId: id, effectId: id, dependencyEffectIds: [],
+      data: {itemId: id, name: itemName, preference: 3, author, at}
+    }];
+    const headerOf = bytes => JSON.parse(new TextDecoder().decode(bytes)).header;
+    let organizer, receiver;
+    try {
+      organizer = await openLocalWorkspace(name, true);
+      receiver = await openLocalWorkspace(receiverName, true);
+      const initial = await prepareInitialPolicy({service: organizer.disclosure, enforcement: 'preference'});
+      await acceptInitialPolicy({service: organizer.disclosure, provider: organizer.disclosureProvider, deviceId: organizer.deviceId, policy: initial, explicit: true});
+      await organizer.householdContent.execute('seed-leek', pantryCmd('seed-leek', 'Seed leek', organizer.deviceId));
+      await organizer.householdContent.createRecipe('seed-recipe', {
+        id: 'joined-soup', title: 'Joined soup', portions: 2, ingredients: [], steps: [], stepIds: [], createdAt: at, updatedAt: at
+      });
+
+      const sponsor = organizer.householdPairing, joining = receiver.householdPairing;
+      const scope = {kind: 'household', id: organizer.household.scope.scopeId};
+      const delegation = await sponsor.prepareDelegation({explicit: true});
+      const {item, eventHash} = await sponsor.prepareInvite({recipient: joining.identity, explicit: true});
+      await sponsor.acceptDelegation({agreement: {...delegation.agreement, acceptances: [delegation.acceptance]}, explicit: true});
+      const {grant, manifest, seed, policyBundle, documents} = await sponsor.prepareGrant({item, explicit: true});
+      const ceremony = await sponsor.prepareCeremony({item, grant, manifest, seed, documents, explicit: true});
+      const parent = await sponsor.exportParent();
+      await joining.acceptParent({bundle: parent, confirmedRootPin: parent.rootPin, confirmedSelectedHead: parent.selectedHead, explicit: true});
+      const verified = await joining.verifyOffer({offer: {scope, item, grant, ceremony, manifestVersion: 5}, confirmedHash: ceremony.oob.hash});
+      const initiator = sponsor.session({...ceremony, role: 'initiator', confirmedHash: ceremony.oob.hash});
+      const responder = joining.session({...verified, role: 'responder', confirmedHash: ceremony.oob.hash});
+      const [oa, ob] = await Promise.all([initiator.initialize(), responder.initialize()]);
+      const [ra, rb] = await Promise.all([initiator.respond(ob, 0), responder.respond(oa, 0)]);
+      const [aa, ab] = await Promise.all([initiator.acknowledge(rb, 1), responder.acknowledge(ra, 1)]);
+      await Promise.all([initiator.finish(ab, 2), responder.finish(aa, 2)]);
+      const selection = {from: item.event.parentHead, to: eventHash, deviceId: organizer.deviceId, index: parent.state.selections.length};
+      selection.signature = sodium.to_hex(await organizer.disclosureProvider.sign(sponsor.identity.signingKey, domain('select-head', {root: parent.rootPin, householdId: scope.id, ...selection})));
+      const published = await sponsor.transfer.publish({
+        item, grant, manifest, seed, policyBundle, documents,
+        ceremonies: [{transcript: ceremony.transcript, guard: ceremony.guard, oob: ceremony.oob, context: ceremony.context, messages: (await initiator.evidence()).messages}],
+        existingCeremonies: [], selection
+      });
+      const bytes = await sponsor.transfer.seal({operationId: published.operationId, recipientDevice: receiver.deviceId});
+      await joining.transfer.install({scope, bytes, documentSet: verified.documentSet});
+      await joining.selection.select(scope);
+      organizer.close(); organizer = null;
+      receiver.close(); receiver = null;
+
+      organizer = await openLocalWorkspace(name);
+      receiver = await openLocalWorkspace(receiverName);
+      await receiver.householdContent.execute('pre-rotation-mint', pantryCmd('pre-rotation-mint', 'Pre-rotation mint', receiver.deviceId));
+      const reports = receiver.householdCompromise.selected;
+      const {confirmation} = await reports.open();
+      const preparedReport = await reports.prepare(confirmation, organizer.deviceId);
+      const keptOp = preparedReport.operations.find(op => op.effectId === 'pre-rotation-mint');
+      if (!keptOp) throw Error('missing pre-rotation-mint operation');
+      const {reportHash} = await reports.sign(preparedReport, {
+        suspectDevice: organizer.deviceId, documentId: keptOp.documentId, objectId: keptOp.objectId
+      });
+      const {draftId} = await reports.saveDraft(confirmation, reportHash, [keptOp.effectId]);
+      const prepared = await receiver.householdPairing.draftRotation.prepare({draftId, bindings: [], explicit: true});
+      let approved = await receiver.householdPairing.draftRotation.approve({
+        proposal: prepared.proposal, publisherParent: prepared.publisherParent,
+        confirmed: prepared.confirmation, explicit: true
+      });
+      if (!approved.complete) {
+        approved = await organizer.householdPairing.draftRotation.approve({
+          proposal: approved.proposal, publisherParent: approved.publisherParent,
+          confirmed: approved.confirmation, explicit: true
+        });
+      }
+      await receiver.householdPairing.draftRotation.publish({
+        draftId, proposal: approved.proposal, confirmed: approved.confirmation, explicit: true
+      });
+      organizer.close(); organizer = null;
+      receiver.close(); receiver = null;
+
+      receiver = await openLocalWorkspace(receiverName);
+      const firstOpen = {
+        readOnly: receiver.readOnly,
+        pairingReadOnly: receiver.householdPairing.readOnly === true,
+        draftRotationAccess: receiver.draftRotationAccess,
+        canCreateRecipe: receiver.householdContent.canCreateRecipe,
+        canLinkRecipeShopping: receiver.householdContent.canLinkRecipeShopping,
+        initialOutbound: (await receiver.cookingFiles.list()).length,
+      };
+      const rotatedScope = receiver.household.scope;
+      await receiver.householdContent.execute('post-rotation-thyme', pantryCmd('post-rotation-thyme', 'Post-rotation thyme', receiver.deviceId));
+      const [{objectId}] = await receiver.cookingFiles.list();
+      const firstWire = await receiver.cookingFiles.download(objectId);
+      const firstHeader = headerOf(firstWire);
+      receiver.close(); receiver = null;
+
+      receiver = await openLocalWorkspace(receiverName);
+      const reopenedWire = await receiver.cookingFiles.download(objectId);
+      const bytesMatch = firstWire.length === reopenedWire.length && firstWire.every((b, i) => b === reopenedWire[i]);
+      const cooking = await receiver.householdContent.readCooking();
+      await receiver.householdContent.execute('post-rotation-sage', pantryCmd('post-rotation-sage', 'Post-rotation sage', receiver.deviceId));
+      const secondList = await receiver.cookingFiles.list();
+      const secondId = secondList.find(row => row.objectId !== objectId)?.objectId;
+      const secondHeader = headerOf(await receiver.cookingFiles.download(secondId));
+      return {
+        ...firstOpen,
+        sameHead: receiver.household.scope.branchHead === rotatedScope.branchHead,
+        bytesMatch,
+        hasThyme: cooking.pantry.some(row => row.id === 'post-rotation-thyme'),
+        firstSeq: firstHeader.deviceSequence,
+        secondSeq: secondHeader.deviceSequence,
+        generation: firstHeader.documentGeneration,
+      };
+    } finally {
+      organizer?.close();
+      receiver?.close();
+      localStorage.clear();
+      const databases = (await indexedDB.databases()).filter(({name: db}) => db.startsWith(name) || db.startsWith('joined-'));
+      await Promise.all(databases.map(({name: db}) => request(indexedDB.deleteDatabase(db))));
+    }
+  });
+  expect(result).toEqual({
+    readOnly: false,
+    pairingReadOnly: true,
+    draftRotationAccess: 'sponsor',
+    canCreateRecipe: false,
+    canLinkRecipeShopping: false,
+    initialOutbound: 0,
+    sameHead: true,
+    bytesMatch: true,
+    hasThyme: true,
+    firstSeq: 2,
+    secondSeq: 3,
+    generation: 3,
+  });
+});

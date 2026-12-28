@@ -109,6 +109,7 @@ type AppStateApi = PersistedState & {
   contentWorkspaceName: string;
   localPersistenceStatus: import('@/loro/app/content-runtime-types').LocalPersistenceStatus;
   canEditSharedContent: boolean;
+  canLinkRecipeShopping: boolean;
   readRecipeHistory?: import('@/loro/app/content-runtime-types').ContentRuntimeSnapshot['readRecipeHistory'];
   restoreRecipeEdit?(recipeId: string, entry: import('@/loro/app/content-runtime-types').RecipeHistoryEntry): Promise<{refreshed: boolean}>;
   retryStorage(): Promise<boolean>;
@@ -461,11 +462,11 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       };
       return run();
     }
-    if (inputs.some(item=>item.recipeId&&content.separateRecipeIds?.includes(item.recipeId))) {
+    if (inputs.some(item=>item.recipeId&&(content.canLinkRecipeShopping===false||content.separateRecipeIds?.includes(item.recipeId)))) {
       throw Error('Adding ingredients from this recipe is not available yet. You can add items manually.');
     }
     updateAppState((current) => ({ ...current, shopping: appendShoppingItems(current.shopping, listId, inputs) }));
-  }, [beginWorkspaceTransition, content.recoverShoppingCopy, content.saveShoppingCopy, content.separateRecipeIds, ensureSharedEditAllowed,
+  }, [beginWorkspaceTransition, content.canLinkRecipeShopping, content.recoverShoppingCopy, content.saveShoppingCopy, content.separateRecipeIds, ensureSharedEditAllowed,
     flushCurrentWorkspace, refreshSharedCooking, updateAppState]);
 
   const updateShoppingItem = useCallback((id: string, patch: { name: string; displayQuantity?: string; displayUnit?: string }) => {
@@ -649,6 +650,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       contentWorkspaceName: content.workspaceName,
       localPersistenceStatus: content.localPersistenceStatus,
       canEditSharedContent: content.canEditShared&&!mutationsPaused&&!sharedCookingRefreshPending,
+      canLinkRecipeShopping: content.canEditShared&&!mutationsPaused&&!sharedCookingRefreshPending&&content.canLinkRecipeShopping!==false,
       readRecipeHistory: content.readRecipeHistory && readRecipeHistory,
       restoreRecipeEdit: content.restoreRecipeEdit && restoreRecipeEdit,
       retryStorage,

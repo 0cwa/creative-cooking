@@ -35,6 +35,7 @@ export default function ShoppingScreen() {
     startNewPurchaseCycle,
     purchaseCheckedShoppingItems,
     canEditSharedContent,
+    canLinkRecipeShopping,
     localPersistenceStatus,
     storageError
   } = useAppState();
@@ -135,7 +136,7 @@ export default function ShoppingScreen() {
   };
 
   const addRecipeItems = async () => {
-    if (!canEditSharedContent || !selectedList || !sourceRecipe) return;
+    if (!canEditSharedContent || !canLinkRecipeShopping || !selectedList || !sourceRecipe) return;
     if (!selectedPreviewRows.length) {
       setMessage('Select at least one ingredient to add.');
       return;
@@ -410,13 +411,16 @@ export default function ShoppingScreen() {
                   );
                 })}
                 <Text style={styles.confirmText}>
-                  {addablePreviewRows.length} selected ingredient{addablePreviewRows.length === 1 ? '' : 's'} will be added to {selectedList?.name ?? 'your selected list'}.
+                  {canLinkRecipeShopping
+                    ? `${addablePreviewRows.length} selected ingredient${addablePreviewRows.length === 1 ? '' : 's'} will be added to ${selectedList?.name ?? 'your selected list'}.`
+                    : 'Adding ingredients from recipes is unavailable in this kitchen. You can add items manually.'}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
-                  disabled={!canEditSharedContent || !selectedList || !addablePreviewRows.length}
+                  accessibilityState={{ disabled: !canEditSharedContent || !canLinkRecipeShopping || !selectedList || !addablePreviewRows.length }}
+                  disabled={!canEditSharedContent || !canLinkRecipeShopping || !selectedList || !addablePreviewRows.length}
                   onPress={addRecipeItems}
-                  style={[styles.primaryAction, (!canEditSharedContent || !selectedList || !addablePreviewRows.length) && styles.disabledAction]}
+                  style={[styles.primaryAction, (!canEditSharedContent || !canLinkRecipeShopping || !selectedList || !addablePreviewRows.length) && styles.disabledAction]}
                 >
                   <Text style={styles.primaryActionText}>Add {addablePreviewRows.length} ingredients to list</Text>
                 </Pressable>

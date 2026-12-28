@@ -27,6 +27,7 @@ export function bindHouseholdContent({runtime,withCurrent=use=>use(),sequences,d
  }
  return {
   canCreateRecipe:!fixedDocumentSet(),
+  canLinkRecipeShopping:!fixedDocumentSet(),
   readCooking:()=>withCurrent(async()=>{
    if(originalRecipeDocuments&&!readOnly()){
     const selected=await openSelectedRecipeCatalog(runtime);

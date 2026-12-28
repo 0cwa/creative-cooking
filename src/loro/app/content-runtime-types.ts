@@ -23,6 +23,7 @@ export type ContentRuntimeSnapshot = {
   scopeId: string;
   localPersistenceStatus: LocalPersistenceStatus;
   canEditShared: boolean;
+  canLinkRecipeShopping?: boolean;
   sharedEditDeniedMessage: string;
   markLocalStateChange(): number;
   separateRecipeIds?: string[];

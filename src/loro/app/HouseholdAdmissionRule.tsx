@@ -42,7 +42,8 @@ export function HouseholdAdmissionRule() {
   const [retainedHead, setRetainedHead] = useState('');
   const [branchReview, setBranchReview] = useState<BranchReview | null>(null);
   const [returnReview, setReturnReview] = useState<ReturnReview | null>(null);
-  const canActivate = !!branches?.reviewStaged && !workspace.readOnly;
+  const pairingReadOnly = !!workspace.readOnly || !!workspace.householdPairing?.readOnly;
+  const canActivate = !!branches?.reviewStaged && !pairingReadOnly;
   const canReturn = !!branches?.reviewReturn && workspace.readOnly;
 
   async function run(action: () => Promise<void>) {
@@ -93,8 +94,8 @@ export function HouseholdAdmissionRule() {
     } finally { if (!committed) release(); }
   }
 
-  if (workspace.readOnly && !canReturn && !pendingReopen) return null;
-  if (!open && !pendingReopen) return <Pressable accessibilityRole="button" onPress={() => {setOpen(true); if (!workspace.readOnly) void run(refresh);}}>
+  if (pairingReadOnly && !canReturn && !pendingReopen) return null;
+  if (!open && !pendingReopen) return <Pressable accessibilityRole="button" onPress={() => {setOpen(true); if (!pairingReadOnly) void run(refresh);}}>
     <Text>Manage adult admission rules</Text>
   </Pressable>;
 
@@ -123,7 +124,7 @@ export function HouseholdAdmissionRule() {
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => setReturnReview(null)}><Text>Cancel return</Text></Pressable>
       </>}
     </>}
-    {!workspace.readOnly && <>
+    {!pairingReadOnly && <>
     {current && <>
       <Text accessibilityLabel="Active adult admission rule">{admissionRuleLabel(current.policy)}. Requires {current.required} of {current.electorate.length} existing adults.</Text>
       <Text selectable>Adults eligible to vote: {current.electorate.join(', ')}</Text>

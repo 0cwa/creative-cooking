@@ -33,10 +33,15 @@ export async function assertWritableDraftRotation({mountSponsor,mountRecipient,s
  const staleContent=bindHouseholdContent({runtime:staleSponsor,disclosure:{},
   sequences:{reserve:async()=>assert.fail('stale writer allocated a sequence')}});
  const staleFiles=cookingFiles({runtime:staleSponsor,service:{}});
+ assert.equal(sponsor.content.canCreateRecipe,false);
+ assert.equal(sponsor.content.canLinkRecipeShopping,false);
  const newItem={version:1,kind:'pantry-create',commandId:'stale-rotation-item',effectId:'stale-rotation-item',
   dependencyEffectIds:[],data:{itemId:'stale-item',name:'Stale item',preference:3,author:selected.authorDevice,at}};
  await assert.rejects(()=>staleContent.execute('stale-rotation-action',[newItem]),/INVALID_ROTATION/);
  await assert.rejects(()=>staleFiles.list(),/INVALID_ROTATION/);
+ await assert.rejects(()=>sponsor.runtime.executeBatch({operationId:'raw-v1-bypass',items:[{deviceSequence:99,
+  command:{version:1,kind:'pantry-create',commandId:'raw-v1-bypass',effectId:'raw-v1-bypass',dependencyEffectIds:[],
+   data:{itemId:'raw-v1-bypass',name:'Bypass',preference:3,author:selected.authorDevice,at}}}]},undefined,{withDisclosurePolicy:true}),/CONFLICT/);
  await assert.rejects(()=>sponsor.files.receive(oldUpdate.bytes),/INVALID_/);
  assert.deepEqual(must(await sponsor.runtime.storage.listOutboundObjects(scopeId)),previousOutbox);
  assert.deepEqual(must(await sponsor.runtime.storage.listStagedInbox(scopeId)),previousInbox);
@@ -90,6 +95,15 @@ export async function assertWritableDraftRotation({mountSponsor,mountRecipient,s
  assert.equal(header.epochId,selected.epochId);
  assert.equal(header.documentGeneration,selected.documentGeneration);
  await sponsor.files.receive(rootUpdate);
+ const beforeRejectedLink=must(await sponsor.runtime.storage.listOutboundObjects(scopeId));
+ await assert.rejects(()=>sponsor.content.execute('rotated-recipe-link',[
+  {version:1,kind:'shopping-list-create',commandId:'rot-list',effectId:'rot-list',dependencyEffectIds:[],
+   data:{listId:'rot-list',cycleId:'rot-cycle',name:'Market',at}},
+  {version:1,kind:'shopping-item-create',commandId:'rot-link',effectId:'rot-link',dependencyEffectIds:['rot-list'],
+   data:{listId:'rot-list',cycleId:'rot-cycle',itemId:'rot-item',name:'Carrot',checked:false,recipeId,ingredientId:null,
+    displayQuantity:null,displayUnit:null,author:selected.authorDevice,at}}
+ ]),/UNSUPPORTED_VERSION/);
+ assert.deepEqual(must(await sponsor.runtime.storage.listOutboundObjects(scopeId)),beforeRejectedLink);
 
  sponsor=await mount(mountSponsor,sponsorSequences);
  recipient=await mount(mountRecipient,recipientSequences);

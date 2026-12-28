@@ -13,7 +13,7 @@ export function readOnlyPairing(pairing,adultRemoval,draftRotation=undefined) {
  if(draftRotation?.role==='sponsor' && pairing.draftRotation){
   limited.draftRotation={...limited.draftRotation,status:pairing.draftRotation.status,exportFile:pairing.draftRotation.exportFile};
  }
- return {...limited,selection:pairing.selection,
+ return {...limited,readOnly:true,selection:pairing.selection,
   selectedHousehold:pairing.selectedHousehold,onInstalled:pairing.onInstalled,
   acceptedParents:pairing.acceptedParents};
 }

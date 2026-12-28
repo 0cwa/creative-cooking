@@ -84,6 +84,7 @@ export default function RecipesScreen() {
     updateRecipe,
     deleteRecipe,
     canEditSharedContent,
+    canLinkRecipeShopping,
     readRecipeHistory,
     restoreRecipeEdit,
     beginWorkspaceTransition,
@@ -570,14 +571,20 @@ export default function RecipesScreen() {
                 {!!shoppingRows.length && (
                   <View style={styles.shoppingSection}>
                     <Text style={styles.sectionTitle}>Need to shop?</Text>
-                    <Text style={styles.shoppingHelp}>Ingredients marked to buy or missing from Pantry can be added to a shopping list.</Text>
+                    <Text style={styles.shoppingHelp}>
+                      {canLinkRecipeShopping
+                        ? 'Ingredients marked to buy or missing from Pantry can be added to a shopping list.'
+                        : 'Adding ingredients from recipes is unavailable in this kitchen. You can add items manually.'}
+                    </Text>
                     <Pressable
                       accessibilityRole="button"
+                      accessibilityState={{ disabled: !canLinkRecipeShopping }}
+                      disabled={!canLinkRecipeShopping}
                       onPress={() => {
                         closeRecipe();
                         router.push(`/shopping?recipeId=${encodeURIComponent(selected.id)}`);
                       }}
-                      style={styles.primaryAction}
+                      style={[styles.primaryAction, !canLinkRecipeShopping && styles.disabledAction]}
                     >
                       <Text style={styles.primaryActionText}>Add ingredients to shopping list ({shoppingRows.length})</Text>
                     </Pressable>
