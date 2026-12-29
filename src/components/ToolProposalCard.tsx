@@ -110,7 +110,11 @@ export function ToolProposalCard({ proposal, onApply }: Props) {
           </Pressable>
         ) : (
           <Text style={styles.summary}>
-            {recipe ? 'Suggestion only — save this manually in Recipes.' : 'Suggestion only — make this change manually in Pantry.'}
+            {presentation.kind === 'recipe'
+              ? 'Suggestion only — save this manually in Recipes.'
+              : presentation.kind === 'pantry'
+                ? 'Suggestion only — make this change manually in Pantry.'
+                : 'Suggestion only — review and apply this manually.'}
           </Text>
         )}
       </View>
