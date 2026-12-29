@@ -143,6 +143,7 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
 
     const changedAreas = inventoryAreas.filter(area => (
       old?.counts[area] !== item.counts[area]
+      || (item.recountedAt?.[area] !== undefined && item.recountedAt?.[area] !== old?.recountedAt?.[area] && item.counts[area] !== undefined)
       || (hasNewMerges && item.counts[area] !== undefined)
       || (old?.reconciliations?.some(r => r.fromArea === area) && !item.reconciliations?.some(r => r.fromArea === area))
       || (old?.estimatedAreas?.includes(area) && !item.estimatedAreas?.includes(area) && item.counts[area] !== undefined)

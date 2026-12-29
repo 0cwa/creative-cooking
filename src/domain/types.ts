@@ -76,6 +76,7 @@ export type InventoryItem = {
   id: string;
   name: string;
   counts: Partial<Record<InventoryArea, number>>;
+  recountedAt?: Partial<Record<InventoryArea, string>>;
   estimatedAreas?: InventoryArea[];
   mergedIds?: string[];
   transfers?: InventoryTransfer[];

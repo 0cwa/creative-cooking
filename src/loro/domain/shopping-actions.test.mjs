@@ -535,9 +535,28 @@ test('S2, S3, S4, S6, S7: merges preserve counts, transfer deps stay bounded pas
   const txAt=new Date(Date.UTC(2026,0,1,0,0,51)).toISOString();
   assert.throws(()=>planInventoryAction({doc:longDoc,before:cur,after:[{...cur[0],counts:{pantry:9,garage:11},transfers:[...cur[0].transfers,{id:'tx-51',itemId:'long',fromArea:'pantry',toArea:'garage',quantity:1,at:txAt,status:'applied'}]}],actionId:'l-51',author:'a',at:txAt}),/Record fresh Pantry and Garage counts/);
  }
- // Recounting both areas resets transfersSinceRecount so moving works again.
- commit(longDoc,planInventoryAction({doc:longDoc,before:projectLocalCooking(longDoc).inventory,after:[{...projectLocalCooking(longDoc).inventory[0],counts:{pantry:9,garage:11}}],actionId:'l-rec',author:'a',at:'2026-01-01T00:02:00.000Z'}));
+ // R2: confirming the EXACT same displayed counts (10/10) via explicit recount intent clears the 50-move limit!
+ const sameRecountP=planInventoryAction({doc:longDoc,before:projectLocalCooking(longDoc).inventory,after:[{...projectLocalCooking(longDoc).inventory[0],recountedAt:{pantry:'2026-01-01T00:02:00.000Z#p'}}],actionId:'l-rec-p',author:'a',at:'2026-01-01T00:02:00.000Z'});
+ assert.equal(sameRecountP.length,1);
+ assert.equal(sameRecountP[0].kind,'inventory-count');
+ assert.equal(sameRecountP[0].data.quantity,10);
+ commit(longDoc,sameRecountP);
+ assert.equal(projectLocalCooking(longDoc).inventory[0].transfersSinceRecount,50);
+ const sameRecountG=planInventoryAction({doc:longDoc,before:projectLocalCooking(longDoc).inventory,after:[{...projectLocalCooking(longDoc).inventory[0],recountedAt:{garage:'2026-01-01T00:02:01.000Z#g'}}],actionId:'l-rec-g',author:'a',at:'2026-01-01T00:02:01.000Z'});
+ assert.equal(sameRecountG.length,1);
+ assert.equal(sameRecountG[0].kind,'inventory-count');
+ assert.equal(sameRecountG[0].data.quantity,10);
+ commit(longDoc,sameRecountG);
  assert.equal(projectLocalCooking(longDoc).inventory[0].transfersSinceRecount,undefined);
+ // Move 51 now succeeds cleanly!
+ {
+  const cur=projectLocalCooking(longDoc).inventory;
+  const txAt='2026-01-01T00:03:00.000Z';
+  const cmds=planInventoryAction({doc:longDoc,before:cur,after:[{...cur[0],counts:{pantry:9,garage:11},transfers:[...cur[0].transfers,{id:'tx-51',itemId:'long',fromArea:'pantry',toArea:'garage',quantity:1,at:txAt,status:'applied'}]}],actionId:'l-51-ok',author:'a',at:txAt});
+  assert.equal(cmds.length,1);
+  commit(longDoc,cmds);
+  assert.equal(projectLocalCooking(longDoc).inventory[0].transfersSinceRecount,1);
+ }
  // S4 seed collapse: even a 260-transfer chain without a recount collapses cleanly in v4 seed without TOO_LARGE.
  const seedLongDoc=new LoroDoc();seedLongDoc.setPeerId('140');
  commit(seedLongDoc,planInventoryAction({doc:seedLongDoc,before:[],after:[{id:'sl',name:'Flour',counts:{pantry:10,garage:10}}],actionId:'sl-init',author:'a',at:'2026-01-01T00:00:00.000Z'}));
@@ -646,4 +665,33 @@ test('S2, S3, S4, S6, S7: merges preserve counts, transfer deps stay bounded pas
  commit(p9,planInventoryAction({doc:p9,before:n2Before,after:[{...n2Before[0],counts:{pantry:5,garage:2},transfers:[{id:'n2-tx',itemId:'n2',fromArea:'garage',toArea:'pantry',quantity:1,at:'2026-01-01T00:30:00.000Z',status:'applied'}]}],actionId:'n2-move',author:'a',at:'2026-01-01T00:30:00.000Z'}));
  assert.deepEqual(projectLocalCooking(p9).inventory[0].counts,{pantry:5,garage:2});
  assert.equal(projectLocalCooking(p9).inventory[0].reconciliations,undefined);
+
+ // R1: old (4ee8129) merge-only batch where target A had pantry 5 @ 10:00 and absorbed B had pantry 3 @ 10:01
+ // merged at 10:05 with NO new count keeps 5 (without transfers, with subsequent transfers, and across v4 seed).
+ const oldMerge=new LoroDoc();oldMerge.setPeerId('143');
+ for(const c of [
+  {version:1,kind:'inventory-item-create',commandId:'om-a',effectId:'om-a',dependencyEffectIds:[],data:{itemId:'r-a',name:'Rice',author:'a',at:'2026-01-01T10:00:00.000Z'}},
+  {version:1,kind:'inventory-count',commandId:'om-ap',effectId:'om-ap',dependencyEffectIds:['om-a'],data:{itemId:'r-a',area:'pantry',quantity:5,author:'a',at:'2026-01-01T10:00:00.000Z'}},
+  {version:1,kind:'inventory-item-create',commandId:'om-b',effectId:'om-b',dependencyEffectIds:[],data:{itemId:'r-b',name:'Rice',author:'b',at:'2026-01-01T10:01:00.000Z'}},
+  {version:1,kind:'inventory-count',commandId:'om-bp',effectId:'om-bp',dependencyEffectIds:['om-b'],data:{itemId:'r-b',area:'pantry',quantity:3,author:'b',at:'2026-01-01T10:01:00.000Z'}},
+  {version:1,kind:'inventory-item-merge',commandId:'om-m',effectId:'om-m',dependencyEffectIds:['om-b','om-a'],data:{fromItemId:'r-b',intoItemId:'r-a',author:'a',at:'2026-01-01T10:05:00.000Z'}}
+ ]){checkPreconditions(oldMerge,c,{importing:true});apply(oldMerge,c);}
+ assert.deepEqual(projectLocalCooking(oldMerge).inventory[0].counts,{pantry:5});
+ const oldMergeSeed=projectCurrentSeed({LoroDoc,source:oldMerge.export({mode:'snapshot'}),seedId:'s-om',peerId:'144',schemaVersion:4});
+ verifyCurrentSeed({LoroDoc,snapshot:oldMergeSeed.snapshot,seed:oldMergeSeed,schemaVersion:4,requireComplete:true});
+ const oldMergeSeeded=new LoroDoc();oldMergeSeeded.import(oldMergeSeed.snapshot);
+ assert.deepEqual(projectLocalCooking(oldMergeSeeded).inventory[0].counts,{pantry:5});
+ // Moving 1 from pantry -> garage after old merge-only batch conserves 5 -> 4/1!
+ const omBefore=projectLocalCooking(oldMerge).inventory;
+ commit(oldMerge,planInventoryAction({doc:oldMerge,before:omBefore,after:[{...omBefore[0],counts:{pantry:4,garage:1},transfers:[{id:'om-tx',itemId:'r-a',fromArea:'pantry',toArea:'garage',quantity:1,at:'2026-01-01T10:10:00.000Z',status:'applied'}]}],actionId:'om-move',author:'a',at:'2026-01-01T10:10:00.000Z'}));
+ assert.deepEqual(projectLocalCooking(oldMerge).inventory[0].counts,{pantry:4,garage:1});
+
+ // R3: an item saved while the local clock was 400 days fast remains editable after the clock is corrected (no lockout).
+ const fastDoc=new LoroDoc();fastDoc.setPeerId('145');
+ const futureAt=new Date(Date.now()+400*24*60*60*1000).toISOString();
+ const nowAt=new Date().toISOString();
+ commit(fastDoc,planInventoryAction({doc:fastDoc,before:[],after:[{id:'fast',name:'Salt',counts:{pantry:5}}],actionId:'f-init',author:'a',at:futureAt}));
+ const afterCorrected=planInventoryAction({doc:fastDoc,before:projectLocalCooking(fastDoc).inventory,after:[{...projectLocalCooking(fastDoc).inventory[0],counts:{pantry:7}}],actionId:'f-fix',author:'a',at:nowAt});
+ commit(fastDoc,afterCorrected);
+ assert.deepEqual(projectLocalCooking(fastDoc).inventory[0].counts,{pantry:7});
 });

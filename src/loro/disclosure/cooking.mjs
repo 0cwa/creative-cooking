@@ -3,11 +3,9 @@ import {createSourceVerifier} from './source-proof.mjs';
 import {validate} from '../domain/registry.mjs';
 import {parseInstant} from '../domain/inventory.mjs';
 const MAX_FUTURE_IMPORT_SKEW_MS=24*60*60*1000;
-function checkInventoryClock(command,{local=false}={}){
+function checkRemoteInventoryClock(command){
  if(!command?.kind?.startsWith('inventory-'))return;
- if(parseInstant(command.data?.at)>Date.now()+MAX_FUTURE_IMPORT_SKEW_MS){
-  throw Error(local?'Check your device clock before saving inventory changes.':'MALFORMED_COMMAND');
- }
+ if(parseInstant(command.data?.at)>Date.now()+MAX_FUTURE_IMPORT_SKEW_MS)throw Error('MALFORMED_COMMAND');
 }
 // Seals real Loro updates with the exact source-policy ancestry authenticated in
 // a v2 envelope, then commits document, outbound bytes and provenance together.
@@ -24,7 +22,7 @@ export async function recoverCookingBatchWithPolicy({runtime,service,operationId
 }
 export async function commitCookingWithPolicy({runtime,service,input}) {
  if(runtime.authority?.activatedPolicy||runtime.authority?.draftRotation&&!runtime.draftRotationWritable)throw Error('SOURCE_PROVENANCE_REQUIRED');
- input=structuredClone(input);if(!cookingKinds.has(input?.command?.kind))throw Error('INVALID_AUTHORITY');const previous=await recoverCookingBatchWithPolicy({runtime,service,operationId:input.operationId,items:[{command:input.command,deviceSequence:input.deviceSequence}]});if(previous)return previous;checkInventoryClock(input.command,{local:true});const {context,record,expectedActiveHash}=await writeContext(runtime,service);
+ input=structuredClone(input);if(!cookingKinds.has(input?.command?.kind))throw Error('INVALID_AUTHORITY');const previous=await recoverCookingBatchWithPolicy({runtime,service,operationId:input.operationId,items:[{command:input.command,deviceSequence:input.deviceSequence}]});if(previous)return previous;const {context,record,expectedActiveHash}=await writeContext(runtime,service);
  if(runtime.scope.scopeId!==context.resolved.scope.scopeId||runtime.scope.branchHead!==context.resolved.scope.branchHead)throw Error('INVALID_AUTHORITY');
  const verifyRecipeSource=createShoppingRecipeSourceVerifier({runtime,service,context,local:true});
  const linked=await verifyRecipeSource(validate(input.command));
@@ -74,7 +72,7 @@ export async function importCookingWithPolicy({runtime,service,item,recipeCatalo
  const alreadyApplied=must(await runtime.storage.getInboxApplication(s.scopeId,item.itemId));
  for(const policyHash of h.disclosurePolicyHashes)await service.validateStored(policyHash,context);
  const {command,update:encodedUpdate}=decodeCookingPayload(opened);runtime.assertRecipeCommand(command);
- checkInventoryClock(command);
+ checkRemoteInventoryClock(command);
  if(command.data.recipeSource && recipeCatalogVersion!==1)throw Error('UNSUPPORTED_VERSION');
  if((h.version===2||h.version===4&&!h.disclosureIncomplete)&&(record?.policyHash??null)!==h.disclosurePolicyHash&&!alreadyApplied){const staged=must(await runtime.storage.listStagedInbox(s.scopeId)).find(x=>x.itemId===item.itemId);if(!staged||!same(Array.from(staged.bytes),Array.from(item.bytes)))throw Error('STAGED_BYTES_MISMATCH');must(await runtime.storage.markDisclosurePending(auth.expectedAuthority,item.itemId,item.bytes,h.authorDevice));return {status:'pending',reason:'POLICY_GOVERNANCE_UNPROVEN',itemId:item.itemId};}
  const applied=alreadyApplied;if(applied){const source=must(await runtime.storage.readDisclosureSource(s.scopeId,command.effectId));if(!source||source.commandId!==command.commandId||!same(source.policyHashes,h.disclosurePolicyHashes)||!same(Array.from(source.envelope),Array.from(item.bytes)))throw Error('CORRUPT');return {outcome:applied.outcome,replayed:true};}
@@ -110,7 +108,7 @@ export async function commitCookingBatchWithPolicy({runtime,service,operationId,
  if(runtime.authority?.activatedPolicy||runtime.authority?.draftRotation&&!runtime.draftRotationWritable)throw Error('SOURCE_PROVENANCE_REQUIRED');
  const {OfflineRuntime}=await import('../engine/runtime.mjs'),registry=await import('../domain/registry.mjs');items=structuredClone(items);
  if(!Array.isArray(items)||!items.length||items.some(i=>!cookingKinds.has(i?.command?.kind)))throw Error('INVALID_AUTHORITY');
- const previous=await recoverCookingBatchWithPolicy({runtime,service,operationId,items});if(previous)return previous;for(const item of items)checkInventoryClock(item.command,{local:true});const {context,record,expectedActiveHash}=await writeContext(runtime,service);
+ const previous=await recoverCookingBatchWithPolicy({runtime,service,operationId,items});if(previous)return previous;const {context,record,expectedActiveHash}=await writeContext(runtime,service);
  const verifyRecipeSource=createShoppingRecipeSourceVerifier({runtime,service,context,local:true});
  const staged=new Map(),verifySource=createSourceVerifier({runtime,service,context,allowIncomplete:true,allowOwnDeviceBaseline:true});
  const codec={...runtime.codec,sealContent:async(header,payload,keyRef,signingKeyRef)=>{

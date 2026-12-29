@@ -110,8 +110,24 @@ export function directCausalFrontier(state, effectIds) {
   return unique.filter(id => !covered.has(id));
 }
 
+function ancestorMergeHops(merges, items, itemId) {
+  const canonicalId = resolveCanonicalInventoryId(merges, items, itemId);
+  const hops = [];
+  const seen = new Set();
+  let cur = itemId;
+  while (cur && cur !== canonicalId && !seen.has(cur)) {
+    seen.add(cur);
+    const merge = merges[cur];
+    if (!merge?.intoItemId || !Object.hasOwn(items, merge.intoItemId)) break;
+    hops.push({fromId: cur, intoId: merge.intoItemId, effectId: merge.effectId});
+    cur = merge.intoItemId;
+  }
+  return hops;
+}
+
 /** Order inventory events causally first (Kahn's algorithm over declared
- * dependencyEffectIds), breaking concurrent ties by compareEvents. */
+ * dependencyEffectIds and pre-merge superseding counts on merge targets),
+ * breaking concurrent ties by compareEvents. */
 export function buildInventoryTimeline(state, groupObs, groupTransfers) {
   const events = [
     ...groupObs.map(obs => ({
@@ -139,21 +155,64 @@ export function buildInventoryTimeline(state, groupObs, groupTransfers) {
   ];
   if (events.length <= 1) return events;
 
+  const items = state[inventoryItems] ?? {};
+  const merges = state[inventoryMerges] ?? {};
+  const effects = state['domain-effects'] ?? {};
   const byEffect = new Map();
   for (const ev of events) {
     if (ev.effectId) byEffect.set(ev.effectId, ev);
   }
-  const ancestorsOf = dependencyEdges(state['domain-effects'] ?? {});
+  const ancestorsOf = dependencyEdges(effects);
   const inDegree = new Map(events.map(ev => [ev, 0]));
   const dependents = new Map(events.map(ev => [ev, []]));
+  const addedEdges = new Set();
+  function addEdge(fromEv, toEv) {
+    if (!fromEv || !toEv || fromEv === toEv) return;
+    const edgeKey = `${fromEv.effectId}\0${toEv.effectId}`;
+    if (addedEdges.has(edgeKey)) return;
+    addedEdges.add(edgeKey);
+    inDegree.set(toEv, (inDegree.get(toEv) ?? 0) + 1);
+    dependents.get(fromEv).push(toEv);
+  }
   for (const ev of events) {
     if (!ev.effectId) continue;
     const ancestors = ancestorsOf(ev.effectId);
     for (const ancId of ancestors) {
       const ancEv = byEffect.get(ancId);
-      if (!ancEv || ancEv === ev) continue;
-      inDegree.set(ev, (inDegree.get(ev) ?? 0) + 1);
-      dependents.get(ancEv).push(ev);
+      if (ancEv) addEdge(ancEv, ev);
+    }
+  }
+  // R1: A direct count on a merge target supersedes counts on absorbed aliases
+  // that existed at or before the merge, both with and without transfers.
+  const countsByItemArea = new Map();
+  for (const ev of events) {
+    if (ev.kind !== 'count') continue;
+    const key = inventoryCountKey(ev.itemId, ev.area);
+    const list = countsByItemArea.get(key) ?? [];
+    list.push(ev);
+    countsByItemArea.set(key, list);
+  }
+  for (const ev of events) {
+    if (ev.kind !== 'count') continue;
+    const hops = ancestorMergeHops(merges, items, ev.itemId);
+    if (!hops.length) continue;
+    const evAncestors = ev.effectId ? ancestorsOf(ev.effectId) : new Set();
+    const evSeeded = effects[ev.effectId]?.version === 3 || !Number.isFinite(ev.epoch);
+    for (const hop of hops) {
+      const mergeMarker = effects[hop.effectId];
+      const mergeSeeded = mergeMarker?.version === 3;
+      const mergeEpoch = mergeSeeded
+        ? Number.POSITIVE_INFINITY
+        : parseInstant(mergeMarker?.command?.data?.at);
+      if (mergeSeeded ? !evSeeded : ev.epoch > mergeEpoch) continue;
+      const targetCounts = countsByItemArea.get(inventoryCountKey(hop.intoId, ev.area)) ?? [];
+      for (const targetEv of targetCounts) {
+        if (targetEv === ev) continue;
+        if (targetEv.effectId && evAncestors.has(targetEv.effectId)) continue;
+        const targetSeeded = effects[targetEv.effectId]?.version === 3 || !Number.isFinite(targetEv.epoch);
+        if (mergeSeeded ? !targetSeeded : targetEv.epoch > mergeEpoch) continue;
+        addEdge(ev, targetEv);
+      }
     }
   }
 

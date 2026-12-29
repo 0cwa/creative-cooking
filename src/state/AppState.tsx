@@ -413,6 +413,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
   const recordInventoryCount = useCallback((itemId: string | null, name: string, area: InventoryArea, quantity: number) => {
     if (!inventoryPilotEnabled || !ensureSharedEditAllowed()) return;
     const id = itemId ?? randomUUID();
+    const recountToken = `${new Date().toISOString()}#${randomUUID()}`;
     updateAppState((current) => {
       const inventory = current.inventory ?? [];
       return {
@@ -425,6 +426,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
               return {
                 ...item,
                 counts: { ...item.counts, [area]: quantity },
+                recountedAt: { ...item.recountedAt, [area]: recountToken },
                 ...(remainingEstimated?.length ? { estimatedAreas: remainingEstimated } : { estimatedAreas: undefined }),
                 ...(remainingReconciliations?.length ? { reconciliations: remainingReconciliations } : { reconciliations: undefined })
               };
