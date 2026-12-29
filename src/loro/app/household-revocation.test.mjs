@@ -1716,6 +1716,13 @@ test('invited multi-adult household exports verified draft-rotation parent for r
   assert.ok(sponsorParent.state.events.some(e=>e.admission?.ceremonies?.length));
   await fresh.householdPairing.acceptParent({bundle:sponsorParent,confirmedRootPin:sponsorParent.rootPin,
    confirmedSelectedHead:sponsorParent.selectedHead,explicit:true});
+  // Deleting an invited recipe in v7 must block public export so its ID is not exposed.
+  const {doc:soupDoc}=await beta.householdContent.readRecipe('inv-soup');
+  const soupRoot=soupDoc.getMap('recipe-index').get('inv-soup');
+  await beta.householdContent.execute('remove-inv-soup',[{version:1,kind:'recipe-field',commandId:'remove-inv-soup',
+   effectId:'remove-inv-soup',dependencyEffectIds:[soupRoot],
+   data:{recipeId:'inv-soup',field:'removed',value:true,author:beta.deviceId,at}}],'inv-soup');
+  await assert.rejects(()=>beta.householdPairing.exportParent(),/REMOVED_RECIPE_HISTORY/);
  }finally{
   alpha?.close();beta?.close();fresh?.close();
   rmSync(dir,{recursive:true,force:true});

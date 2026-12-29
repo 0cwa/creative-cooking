@@ -11,11 +11,23 @@ const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Obje
 export async function exportHouseholdParent({storage,scope,pin,provider,runtime}){
  const sc=structuredClone(scope);
  if(runtime?.authority?.draftRotation){
+  if(runtime.storage!==storage||runtime.authority.rootPin!==pin)throw Error('INVALID_AUTHORITY');
   const authorized=await runtime.authorize();
   const {record,state}=await verifyPublicParent(storage,sc,pin,provider,{publicRotation:true});
   if(authorized.record.acceptedParent!==record.acceptedParent||authorized.record.authorizationSnapshot!==record.authorizationSnapshot)throw Error('STALE_AUTHORITY');
   const bundle={version:1,scope:sc,rootPin:pin,selectedHead:record.acceptedParent,state};
   await verifyHouseholdParentRecord({provider,bundle,confirmedRootPin:pin,confirmedSelectedHead:record.acceptedParent,explicit:true});
+  const auth=await runtime.authorization();
+  const live=new Set();
+  for(const member of (auth.members??[]).filter(m=>m.recipeId!==null)){
+   const childRuntime=await runtime.forRecipe(member.recipeId);
+   const {doc}=await childRuntime.document();
+   const recipe=doc.getMap(`recipe:${encodeURIComponent(member.recipeId)}`);
+   if(recipe.get('removed')!==true&&!recipe.get('removedAt'))live.add(member.recipeId);
+  }
+  const after=await runtime.authorize();
+  if(after.record.acceptedParent!==record.acceptedParent||after.record.authorizationSnapshot!==record.authorizationSnapshot)throw Error('STALE_AUTHORITY');
+  requirePublicRecipeHistory(state,live);
   return bundle;
  }
  const authority=await readAuthority(storage,sc,pin,provider);

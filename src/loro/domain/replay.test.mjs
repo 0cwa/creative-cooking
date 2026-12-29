@@ -153,3 +153,67 @@ test('draft-rotation recovery replays more than 256 signed edits in bounded batc
   await assert.rejects(()=>replayAuthenticated({runtime,checkpoint,useDraftRotationSeed:true}),/SOURCE_PROVENANCE_REQUIRED/);
  }finally{sources.set('edit-260',savedSource);}
 });
+
+test('draft-rotation recovery accepts a >1 MiB wire envelope and >512 KiB seed plus checkpoint',async()=>{
+ const signing=sodium.crypto_sign_keypair(),dataKey=sodium.randombytes_buf(32);
+ const p=testProvider(sodium,{signing,publicSigning:signing.publicKey,initialKey:dataKey});
+ p.sign=async(_,b)=>sodium.crypto_sign_detached(b,signing.privateKey);
+ p.verify=async(_,b,s)=>sodium.crypto_sign_verify_detached(s,b,signing.publicKey);
+ const codec=candidateCodec(p);
+ const at='2026-03-01T00:00:00Z';
+ const scope={scopeId:'h',documentId:'d-rot-big',documentGeneration:2,branchHead:'rot-head',authorizationSnapshot:'auth',
+  policyHashes:['policy'],epochId:'rot-epoch',authorDevice:'a',acceptedAuthors:['a'],authorPeers:{a:'1'},
+  acceptedRecipients:['a'],suiteId:SUITE};
+ const seedDoc=new LoroDoc();seedDoc.setPeerId('99');
+ const randomAscii=n=>Array.from(sodium.randombytes_buf(n),b=>String.fromCharCode(65+(b%26))).join('');
+ // Non-compressible text keeps both seed and checkpoint above 512 KiB while each stays under 1 MiB.
+ const seedBody=randomAscii(290000);
+ seedDoc.getMap('recipe:soup').set('title','Big Soup');
+ seedDoc.getMap('recipe:soup').set('description',seedBody);
+ seedDoc.getMap('recipe-index').set('soup','seed-recipe');
+ seedDoc.getMap('domain-effects').set('seed-recipe',{version:3,seedId:'seed-big',effectId:'seed-recipe',commandId:'seed-recipe'});
+ const seedSnapshot=seedDoc.export({mode:'snapshot'});
+ assert.ok(seedSnapshot.length>512*1024 && seedSnapshot.length<=1024*1024);
+ const pairedSeed={snapshot:seedSnapshot,seed:{seedId:'seed-big',identities:[{effectId:'seed-recipe',commandId:'seed-recipe'}]}};
+ const liveDoc=new LoroDoc();liveDoc.import(seedSnapshot);liveDoc.setPeerId('1');
+ const bigNote=randomAscii(90000);
+ const command={version:1,kind:'recipe-field',commandId:'big-edit',effectId:'big-edit',dependencyEffectIds:['seed-recipe'],
+  data:{recipeId:'soup',field:'description',value:bigNote,author:'a',at}};
+ const before=liveDoc.oplogVersion();
+ applyDomain(liveDoc,command);
+ const update=liveDoc.export({mode:'update',from:before}),meta=decodeImportBlobMeta(update,true);
+ const header={version:3,suiteId:SUITE,scopeId:scope.scopeId,documentId:scope.documentId,
+  documentGeneration:scope.documentGeneration,branchHead:scope.branchHead,policyHashes:scope.policyHashes,
+  epochId:scope.epochId,authorDevice:'a',deviceSequence:1,
+  predecessorRefs:meta.startFrontiers.map(({peer,counter})=>`${peer}:${counter}`).sort(),
+  semanticEffectIds:['big-edit'],sourceEffectIds:['seed-recipe'],disclosurePolicyHash:null,
+  disclosurePolicyHashes:['policy'],disclosureIncomplete:true,payloadKind:'loro-update-v1'};
+ const object=await codec.sealContent(header,new TextEncoder().encode(JSON.stringify({version:1,command,update:Array.from(update)})),'data');
+ // Wire envelope exceeds 1.25 MiB while fitting ENCODED_LIMIT.
+ assert.ok(object.bytes.length>1280*1024);
+ const checkpoint=liveDoc.export({mode:'snapshot'});
+ assert.ok(checkpoint.length>512*1024 && checkpoint.length<=1024*1024);
+ assert.ok(seedSnapshot.length+checkpoint.length>1024*1024);
+ const expectedAuthority={version:2,scope:{kind:'household',id:scope.scopeId},record:{revision:1,acceptedParent:scope.branchHead,authorizationSnapshot:scope.authorizationSnapshot}};
+ const runtime={
+  LoroDoc,codec,decodeImportBlobMeta,scope,
+  authority:{provider:p,draftRotation:{resolved:{state:{events:[{rotation:{manifest:{version:7},grant:{eventHash:scope.branchHead}}}]}}}},
+  authorization:async()=>({expectedAuthority,signingKeyRefs:{a:'a'},pairedSeed}),
+  document:async()=>{const doc=new LoroDoc();doc.import(checkpoint);return {doc,revision:1,storedBytes:checkpoint};},
+  inspectUpdate:u=>{
+   const m=decodeImportBlobMeta(u,true);
+   return {peer:[...m.partialEndVersionVector.toJSON().keys()][0],frontiers:m.startFrontiers,
+    predecessors:m.startFrontiers.map(({peer,counter})=>`${peer}:${counter}`).sort()};
+  },
+  assertRecipeCommand:()=>{},
+  storage:{
+   listOutboundObjects:async()=>({ok:true,value:[{objectId:object.id,bytes:object.bytes,branchHead:scope.branchHead,epochId:scope.epochId}]}),
+   listStagedInbox:async()=>({ok:true,value:[]}),
+   getInboxApplication:async()=>({ok:true,value:null}),
+   readDisclosureSource:async(_scopeId,effectId)=>({ok:true,value:effectId==='big-edit'?{documentId:scope.documentId,checkpoint:scope.branchHead,objectId:object.id,commandId:'big-edit',envelope:object.bytes,policyHashes:['policy'],incomplete:true}:null})
+  }
+ };
+ const rebuilt=await replayAuthenticated({runtime,checkpoint,useDraftRotationSeed:true});
+ assert.equal(rebuilt.applied.length,1);
+ assert.equal(rebuilt.doc.getMap('recipe:soup').get('description'),bigNote);
+});

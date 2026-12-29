@@ -1,5 +1,6 @@
 import {validate,operations,checkPreconditions,apply,bytes,validateOperations as validateOperationsForReplay} from './registry.mjs';
 import {policyBaseline} from '../authority/policy-baseline.mjs';
+import {ENCODED_LIMIT} from '../crypto/candidate.mjs';
 const LIMIT=256, MAX_BYTES=1024*1024;
 const dense=a=>Array.isArray(a) && Array.from({length:a.length},(_,i)=>Object.hasOwn(a,i)).every(Boolean);
 /**
@@ -70,8 +71,12 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
   required(await runtime.storage.readProjectionSeed(expectedAuthority,scope.documentId)):null;
  const objects=[],decoder=new TextDecoder('utf-8',{fatal:true});
  const authenticatedUpdates=[];
+ if(useDraftRotationSeed){
+  if((seed?.snapshot.length??0)>MAX_BYTES)throw Error('TOO_LARGE');
+ }else{
+  if(checkpoint.length+(seed?.snapshot.length??0)>MAX_BYTES)throw Error('TOO_LARGE');
+ }
  let size=checkpoint.length+(seed?.snapshot.length??0);
- if(size>MAX_BYTES)throw Error('TOO_LARGE');
  const {doc:original,storedBytes}=await runtime.document(),entries=[],identities=new Map(),effects=new Set();
  if(useDraftRotationSeed&&(storedBytes?.length!==checkpoint.length||
     !checkpoint.every((byte,index)=>byte===storedBytes[index])))throw Error('SOURCE_CHANGED');
@@ -134,26 +139,29 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
  if(useDraftRotationSeed){
   // Verify the complete committed v7 history in bounded batches so routine
   // edits beyond the 256-envelope / 1 MiB review-tool cap can still recover.
+  // Each wire envelope fits ENCODED_LIMIT; batching bounds decoded updates.
   authenticated=new runtime.LoroDoc();
   if(seed&&authenticated.import(seed.snapshot).pending?.size)throw Error('INSUFFICIENT_EVIDENCE');
-  let batch=[],batchBytes=0;
-  const flushBatch=async()=>{
-   if(!batch.length)return;
-   const batchUpdates=[];
-   for(const object of batch)await processEnvelope(object,batchUpdates);
-   if(batchUpdates.length)authenticated.importBatch(batchUpdates);
-   batch=[];batchBytes=0;
+  let batchUpdates=[],batchUpdateBytes=0;
+  const flushBatch=()=>{
+   if(!batchUpdates.length)return;
+   authenticated.importBatch(batchUpdates);
+   batchUpdates=[];batchUpdateBytes=0;
   };
-  const enqueue=async(id,rawBytes)=>{
+  const processDraftEnvelope=async(id,rawBytes)=>{
    let header;try{header=JSON.parse(decoder.decode(rawBytes)).header}catch{throw Error('MALFORMED_UPDATE')}
    if(header?.branchHead!==scope.branchHead||header.epochId!==scope.epochId||header.documentId!==scope.documentId)return;
-   if(rawBytes.length>MAX_BYTES)throw Error('TOO_LARGE');
-   if(batch.length>=LIMIT||(batch.length&&batchBytes+rawBytes.length>MAX_BYTES))await flushBatch();
-   batch.push({id,bytes:rawBytes});batchBytes+=rawBytes.length;
+   if(rawBytes.length>ENCODED_LIMIT)throw Error('TOO_LARGE');
+   const updates=[];
+   await processEnvelope({id,bytes:rawBytes},updates);
+   for(const update of updates){
+    if(batchUpdates.length>=LIMIT||(batchUpdates.length&&batchUpdateBytes+update.length>MAX_BYTES))flushBatch();
+    batchUpdates.push(update);batchUpdateBytes+=update.length;
+   }
   };
-  for(const row of outbound)if(row.branchHead===scope.branchHead&&row.epochId===scope.epochId)await enqueue(row.objectId,row.bytes);
-  for(const item of inbox)if(required(await runtime.storage.getInboxApplication(scope.scopeId,item.itemId,item.bytes)))await enqueue(item.itemId,item.bytes);
-  await flushBatch();
+  for(const row of outbound)if(row.branchHead===scope.branchHead&&row.epochId===scope.epochId)await processDraftEnvelope(row.objectId,row.bytes);
+  for(const item of inbox)if(required(await runtime.storage.getInboxApplication(scope.scopeId,item.itemId,item.bytes)))await processDraftEnvelope(item.itemId,item.bytes);
+  flushBatch();
   const provider=runtime.authority.provider;
   if(!same(await policyBaseline(authenticated,provider),await policyBaseline(original,provider)))
    throw Error('INSUFFICIENT_EVIDENCE');
