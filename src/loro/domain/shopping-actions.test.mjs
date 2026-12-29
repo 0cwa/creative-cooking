@@ -415,4 +415,30 @@ test('concurrent offline area transfers converge deterministically with conserva
  assert.ok(tx2.dependencyEffectIds.includes('ch-tx1'));
  commit(chainDoc,[tx2]);
  assert.deepEqual(projectLocalCooking(chainDoc).inventory[0].counts,{garage:6,pantry:4});
+
+ // Seed pruning must NOT drop tx1 when an interleaved Garage recount (T2.5) and later Pantry recount (T4) bracket tx2 (T3).
+ const interleaved=new LoroDoc();interleaved.setPeerId('109');
+ commit(interleaved,planInventoryAction({doc:interleaved,before:[],after:[{id:'il',name:'Flour',counts:{garage:10}}],actionId:'il-0',author:'a',at:'2026-01-01T10:00:00.000Z'}));
+ commit(interleaved,planInventoryAction({doc:interleaved,before:projectLocalCooking(interleaved).inventory,after:[{...projectLocalCooking(interleaved).inventory[0],counts:{garage:4,pantry:6},transfers:[{id:'il-tx1',itemId:'il',fromArea:'garage',toArea:'pantry',quantity:6,at:'2026-01-01T11:00:00.000Z',status:'applied'}]}],actionId:'il-1',author:'a',at:'2026-01-01T11:00:00.000Z'}));
+ commit(interleaved,planInventoryAction({doc:interleaved,before:projectLocalCooking(interleaved).inventory,after:[{...projectLocalCooking(interleaved).inventory[0],counts:{garage:5,pantry:6}}],actionId:'il-g',author:'a',at:'2026-01-01T11:30:00.000Z'}));
+ commit(interleaved,planInventoryAction({doc:interleaved,before:projectLocalCooking(interleaved).inventory,after:[{...projectLocalCooking(interleaved).inventory[0],counts:{garage:7,pantry:4},transfers:[...projectLocalCooking(interleaved).inventory[0].transfers,{id:'il-tx2',itemId:'il',fromArea:'pantry',toArea:'garage',quantity:2,at:'2026-01-01T12:00:00.000Z',status:'applied'}]}],actionId:'il-2',author:'a',at:'2026-01-01T12:00:00.000Z'}));
+ commit(interleaved,planInventoryAction({doc:interleaved,before:projectLocalCooking(interleaved).inventory,after:[{...projectLocalCooking(interleaved).inventory[0],counts:{garage:7,pantry:3}}],actionId:'il-p',author:'a',at:'2026-01-01T13:00:00.000Z'}));
+ assert.deepEqual(projectLocalCooking(interleaved).inventory[0].counts,{garage:7,pantry:3});
+ const ilSeed=projectCurrentSeed({LoroDoc,source:interleaved.export({mode:'snapshot'}),seedId:'s-il',peerId:'110',includeLocalMapping:true,schemaVersion:4});
+ verifyCurrentSeed({LoroDoc,snapshot:ilSeed.snapshot,seed:ilSeed,schemaVersion:4,requireComplete:true});
+ const ilSeeded=new LoroDoc();ilSeeded.import(ilSeed.snapshot);
+ assert.deepEqual(projectLocalCooking(ilSeeded).inventory[0].counts,{garage:7,pantry:3});
+
+ // Two-generation seed + transfer + recount keeps seeded baselines intact.
+ const gen1Doc=new LoroDoc();gen1Doc.setPeerId('111');
+ commit(gen1Doc,planInventoryAction({doc:gen1Doc,before:[],after:[{id:'g1',name:'Oats',counts:{garage:10}}],actionId:'g1-0',author:'a',at:'2026-01-01T08:00:00.000Z'}));
+ const s1=projectCurrentSeed({LoroDoc,source:gen1Doc.export({mode:'snapshot'}),seedId:'s-g1',peerId:'112',includeLocalMapping:true,schemaVersion:4});
+ const g1Seeded=new LoroDoc();g1Seeded.setPeerId('113');g1Seeded.import(s1.snapshot);
+ commit(g1Seeded,planInventoryAction({doc:g1Seeded,before:projectLocalCooking(g1Seeded).inventory,after:[{...projectLocalCooking(g1Seeded).inventory[0],counts:{garage:3,pantry:7},transfers:[{id:'g1-tx1',itemId:'g1',fromArea:'garage',toArea:'pantry',quantity:7,at:'2026-01-01T09:00:00.000Z',status:'applied'}]}],actionId:'g1-tx',author:'a',at:'2026-01-01T09:00:00.000Z'}));
+ commit(g1Seeded,planInventoryAction({doc:g1Seeded,before:projectLocalCooking(g1Seeded).inventory,after:[{...projectLocalCooking(g1Seeded).inventory[0],counts:{garage:5,pantry:7}}],actionId:'g1-rec',author:'a',at:'2026-01-01T10:00:00.000Z'}));
+ assert.deepEqual(projectLocalCooking(g1Seeded).inventory[0].counts,{garage:5,pantry:7});
+ const s2=projectCurrentSeed({LoroDoc,source:g1Seeded.export({mode:'snapshot'}),seedId:'s-g2',peerId:'114',includeLocalMapping:true,schemaVersion:4});
+ verifyCurrentSeed({LoroDoc,snapshot:s2.snapshot,seed:s2,schemaVersion:4,requireComplete:true});
+ const g2Seeded=new LoroDoc();g2Seeded.import(s2.snapshot);
+ assert.deepEqual(projectLocalCooking(g2Seeded).inventory[0].counts,{garage:5,pantry:7});
 });

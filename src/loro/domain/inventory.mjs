@@ -52,7 +52,7 @@ function compareOrder(a, b) {
   return compareCodeUnits(a[2], b[2]);
 }
 
-function compareEvents(a, b) {
+export function compareEvents(a, b) {
   if (a.epoch !== b.epoch) return a.epoch < b.epoch ? -1 : 1;
   if (a.kindOrder !== b.kindOrder) return a.kindOrder - b.kindOrder;
   const effectCmp = compareCodeUnits(a.effectId, b.effectId);

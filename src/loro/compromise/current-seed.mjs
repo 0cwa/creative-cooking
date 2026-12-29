@@ -2,7 +2,7 @@
 import {validate} from '../domain/registry.mjs';
 import {inventoryAreas,isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
 import {
-  collectInventoryObservations,compareCodeUnits,inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,
+  collectInventoryObservations,compareCodeUnits,compareEvents,inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,
   inventoryObservations,inventoryTransfers,ISO_INSTANT,parseInstant,projectInventory,selectWinningCount
 } from '../domain/inventory.mjs';
 
@@ -62,7 +62,7 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
    if(!isObject(tx)||tx.effectId!==txKey||!own(invItemsMap,tx.itemId)||!isInventoryArea(tx.fromArea)||!isInventoryArea(tx.toArea)||tx.fromArea===tx.toArea||!integer(tx.quantity)||tx.quantity<1||!isoInstant(tx.at))throw Error('INVALID_SEED_SOURCE');
   }
   for(const [obsKey,obs] of Object.entries(invObsMap)){
-   if(!isObject(obs)||obs.effectId!==obsKey||!own(invItemsMap,obs.itemId)||!isInventoryArea(obs.area)||!integer(obs.quantity)||!isoInstant(obs.at))throw Error('INVALID_SEED_SOURCE');
+   if(!isObject(obs)||obs.effectId!==obsKey||!own(invItemsMap,obs.itemId)||!isInventoryArea(obs.area)||!integer(obs.quantity)||!(obs.at===null||isoInstant(obs.at)))throw Error('INVALID_SEED_SOURCE');
   }
   for(const [countKey,entry] of Object.entries(invCountsMap)){
    let tuple;try{tuple=JSON.parse(countKey)}catch{throw Error('INVALID_SEED_SOURCE')}
@@ -73,53 +73,64 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
   for(const canon of projectedInventory){
    const groupIds=[canon.id,...(canon.mergedIds??[])],groupSet=new Set(groupIds);
    const groupTransfers=Object.values(invTransfersMap).filter(tx=>groupSet.has(tx.itemId));
+   const groupObs=collectInventoryObservations(state,groupIds);
+   const obsByEffect=new Map(groupObs.map(obs=>[obs.effectId,obs]));
    if(!groupTransfers.length){
     for(const area of inventoryAreas){
      const win=selectWinningCount(state,canon.id,canon.mergedIds??[],area);
      if(!win)continue;
      emittedCounts.set(inventoryCountKey(win.itemId,area),{quantity:win.entry.quantity,effectId:win.entry.effectId});
+     const obs=obsByEffect.get(win.entry.effectId);
+     emittedObs.set(win.entry.effectId,{
+      itemId:win.itemId,area,quantity:win.entry.quantity,
+      at:obs&&isoInstant(obs.at)?obs.at:null,
+      effectId:win.entry.effectId
+     });
     }
     continue;
    }
-   const groupObs=collectInventoryObservations(state,groupIds).filter(obs=>isoInstant(obs.at));
-   const latestObsEpochByArea=Object.fromEntries(inventoryAreas.map(area=>{
-    const areaObs=groupObs.filter(obs=>obs.area===area);
-    return [area,areaObs.length?Math.max(...areaObs.map(obs=>obs.epoch)):Number.NEGATIVE_INFINITY];
-   }));
-   // Any transfer strictly superseded by newer physical counts on BOTH areas can be pruned.
-   const retainedTransfers=groupTransfers.filter(tx=>{
-    const epoch=parseInstant(tx.at);
-    return !(latestObsEpochByArea[tx.fromArea]>epoch&&latestObsEpochByArea[tx.toArea]>epoch);
-   });
-   if(!retainedTransfers.length){
-    for(const area of inventoryAreas){
-     const areaObs=groupObs.filter(obs=>obs.area===area).sort((a,b)=>(a.epoch-b.epoch)||compareCodeUnits(a.effectId,b.effectId));
-     const latest=areaObs[areaObs.length-1];
-     if(latest){
-      emittedCounts.set(inventoryCountKey(latest.itemId,area),{quantity:latest.quantity,effectId:latest.effectId});
-     }else{
-      const win=selectWinningCount(state,canon.id,canon.mergedIds??[],area);
-      if(win)emittedCounts.set(inventoryCountKey(win.itemId,area),{quantity:win.entry.quantity,effectId:win.entry.effectId});
+   // Build the exact sorted event timeline and find the latest clean all-area
+   // recount barrier (where every area was physically counted with zero transfers
+   // interleaved). Anything before that barrier cannot affect state at or after it.
+   const timeline=[
+    ...groupObs.map(obs=>({kind:'count',kindOrder:0,itemId:obs.itemId,area:obs.area,quantity:obs.quantity,at:isoInstant(obs.at)?obs.at:null,epoch:obs.epoch,effectId:obs.effectId})),
+    ...groupTransfers.map(tx=>({kind:'transfer',kindOrder:1,itemId:tx.itemId,fromArea:tx.fromArea,toArea:tx.toArea,quantity:tx.quantity,at:tx.at,epoch:parseInstant(tx.at),effectId:tx.effectId}))
+   ].sort(compareEvents);
+   const lastCountIdx=Object.fromEntries(inventoryAreas.map(area=>[area,-1]));
+   let barrierIdx=-1;
+   for(let idx=0;idx<timeline.length;idx++){
+    const ev=timeline[idx];
+    if(ev.kind==='transfer'){
+     for(const area of inventoryAreas)lastCountIdx[area]=-1;
+    }else{
+     lastCountIdx[ev.area]=idx;
+     if(inventoryAreas.every(area=>lastCountIdx[area]!==-1)){
+      barrierIdx=Math.min(...inventoryAreas.map(area=>lastCountIdx[area]));
      }
     }
+   }
+   const suffix=barrierIdx===-1?timeline:timeline.slice(barrierIdx);
+   const firstTxIdx=suffix.findIndex(ev=>ev.kind==='transfer');
+   if(firstTxIdx===-1){
+    for(const area of inventoryAreas){
+     const areaCounts=suffix.filter(ev=>ev.kind==='count'&&ev.area===area);
+     const latest=areaCounts[areaCounts.length-1];
+     if(!latest)continue;
+     emittedCounts.set(inventoryCountKey(latest.itemId,area),{quantity:latest.quantity,effectId:latest.effectId});
+     emittedObs.set(latest.effectId,{itemId:latest.itemId,area,quantity:latest.quantity,at:latest.at,effectId:latest.effectId});
+    }
     continue;
    }
-   const minTxEpoch=Math.min(...retainedTransfers.map(tx=>parseInstant(tx.at)));
-   for(const tx of retainedTransfers)emittedTransfers.add(tx.effectId);
+   for(const ev of suffix)if(ev.kind==='transfer')emittedTransfers.add(ev.effectId);
    for(const area of inventoryAreas){
-    const areaObs=groupObs.filter(obs=>obs.area===area).sort((a,b)=>(a.epoch-b.epoch)||compareCodeUnits(a.effectId,b.effectId));
-    const beforeOrAt=areaObs.filter(obs=>obs.epoch<=minTxEpoch);
-    const after=areaObs.filter(obs=>obs.epoch>minTxEpoch);
-    const retained=[...(beforeOrAt.length?[beforeOrAt[beforeOrAt.length-1]]:[]),...after];
-    for(const obs of retained)emittedObs.set(obs.effectId,obs);
+    const beforeTx=suffix.slice(0,firstTxIdx).filter(ev=>ev.kind==='count'&&ev.area===area);
+    const afterTx=suffix.slice(firstTxIdx+1).filter(ev=>ev.kind==='count'&&ev.area===area);
+    const retained=[...(beforeTx.length?[beforeTx[beforeTx.length-1]]:[]),...afterTx];
+    for(const obs of retained){
+     emittedObs.set(obs.effectId,{itemId:obs.itemId,area,quantity:obs.quantity,at:obs.at,effectId:obs.effectId});
+    }
     const latest=retained[retained.length-1];
     if(latest)emittedCounts.set(inventoryCountKey(latest.itemId,area),{quantity:latest.quantity,effectId:latest.effectId});
-    else{
-     for(const memberId of groupIds){
-      const legacy=invCountsMap[inventoryCountKey(memberId,area)];
-      if(legacy)emittedCounts.set(inventoryCountKey(memberId,area),{quantity:legacy.quantity,effectId:legacy.effectId});
-     }
-    }
    }
   }
   for(const [countKey,entry] of [...emittedCounts.entries()].sort(([a],[b])=>compareCodeUnits(a,b))){
@@ -228,7 +239,7 @@ export function verifyCurrentSeed({LoroDoc,snapshot,seed,schemaVersion=1,require
    if(name===inventoryItems&&Object.entries(map).some(([id,v])=>!nonemptyText(id)||!isObject(v)||Object.keys(v).sort().join(',')!=='effectId,name'||!nonemptyText(v.name)||!identities.has(v.effectId)))throw Error('INVALID_SEED');
    if(name===inventoryMerges&&Object.entries(map).some(([fromId,v])=>!own(invItemsMap,fromId)||!isObject(v)||Object.keys(v).sort().join(',')!=='effectId,intoItemId'||!own(invItemsMap,v.intoItemId)||fromId===v.intoItemId||!identities.has(v.effectId)))throw Error('INVALID_SEED');
    if(name===inventoryCounts&&Object.entries(map).some(([countKey,v])=>{let tuple;try{tuple=JSON.parse(countKey)}catch{return true}return !Array.isArray(tuple)||tuple.length!==2||!own(invItemsMap,tuple[0])||!isInventoryArea(tuple[1])||countKey!==inventoryCountKey(tuple[0],tuple[1])||!isObject(v)||Object.keys(v).sort().join(',')!=='effectId,quantity'||!integer(v.quantity)||!identities.has(v.effectId)}))throw Error('INVALID_SEED');
-   if(name===inventoryObservations&&Object.entries(map).some(([id,v])=>!isObject(v)||Object.keys(v).sort().join(',')!=='area,at,effectId,itemId,quantity'||v.effectId!==id||!identities.has(id)||!own(invItemsMap,v.itemId)||!isInventoryArea(v.area)||!integer(v.quantity)||!isoInstant(v.at)))throw Error('INVALID_SEED');
+   if(name===inventoryObservations&&Object.entries(map).some(([id,v])=>!isObject(v)||Object.keys(v).sort().join(',')!=='area,at,effectId,itemId,quantity'||v.effectId!==id||!identities.has(id)||!own(invItemsMap,v.itemId)||!isInventoryArea(v.area)||!integer(v.quantity)||!(v.at===null||isoInstant(v.at))))throw Error('INVALID_SEED');
    if(name===inventoryTransfers&&Object.entries(map).some(([id,v])=>!isObject(v)||Object.keys(v).sort().join(',')!=='at,effectId,fromArea,itemId,quantity,toArea'||v.effectId!==id||!identities.has(id)||!own(invItemsMap,v.itemId)||!isInventoryArea(v.fromArea)||!isInventoryArea(v.toArea)||v.fromArea===v.toArea||!integer(v.quantity)||v.quantity<1||!isoInstant(v.at)))throw Error('INVALID_SEED');
   }
   if((name==='recipe-index'||name==='pantry-index'||name.startsWith('recipe-ingredient-index:')||name.startsWith('recipe-step-index:'))&&Object.values(map).some(v=>!identities.has(v)))throw Error('INVALID_SEED');
