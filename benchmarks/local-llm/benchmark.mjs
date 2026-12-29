@@ -187,7 +187,7 @@ async function webLlmAdapter(selected) {
           metrics: {
             totalMs: finished - started,
             timeToFirstTokenMs: firstTokenAt === null ? null : firstTokenAt - started,
-            runtimeStats: engine.runtimeStatsText?.() ?? null
+            runtimeStats: (await engine.runtimeStatsText?.()) ?? null
           }
         };
       } finally {
@@ -202,13 +202,21 @@ async function webLlmAdapter(selected) {
 async function ensureAdapter(selected) {
   if (active && activeCandidate?.id === selected.id) return { loadMs: 0, reused: true };
   await active?.dispose?.();
-  active = selected.runtime === 'webllm' ? await webLlmAdapter(selected) : await transformersAdapter(selected);
-  activeCandidate = selected;
-  const load = await active.prepare((progress) => {
-    const pct = typeof progress?.progress === 'number' ? ' ' + Math.round(progress.progress * 100) + '%' : '';
-    status((progress?.status ?? progress?.text ?? 'Loading') + pct);
-  });
-  return { ...load, reused: false };
+  active = null;
+  activeCandidate = null;
+  const next = selected.runtime === 'webllm' ? await webLlmAdapter(selected) : await transformersAdapter(selected);
+  try {
+    const load = await next.prepare((progress) => {
+      const pct = typeof progress?.progress === 'number' ? ' ' + Math.round(progress.progress * 100) + '%' : '';
+      status((progress?.status ?? progress?.text ?? 'Loading') + pct);
+    });
+    active = next;
+    activeCandidate = selected;
+    return { ...load, reused: false };
+  } catch (error) {
+    await next.dispose?.().catch(() => {});
+    throw error;
+  }
 }
 
 $('run').addEventListener('click', async () => {
