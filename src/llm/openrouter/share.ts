@@ -2,8 +2,6 @@ import { Platform } from 'react-native';
 import { setOpenRouterKey } from '@/storage/credentialVault';
 import { deobfuscateOpenRouterKey, obfuscateOpenRouterKey } from './sharePayload';
 
-export { deobfuscateOpenRouterKey, obfuscateOpenRouterKey } from './sharePayload';
-
 const SHARE_SESSION_KEY = 'creative-cooking-openrouter-share-v1';
 
 export async function createOpenRouterShareLink(apiKey: string): Promise<string> {

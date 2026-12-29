@@ -7,7 +7,7 @@ import { openRouterProvider } from '@/llm/openrouter/provider';
 import { webLlmProvider } from '@/llm/webllm/provider';
 import type { LlmProvider } from '@/llm/types';
 
-export const LLM_PROVIDERS: Record<ProviderId, LlmProvider> = {
+const LLM_PROVIDERS: Record<ProviderId, LlmProvider> = {
   openrouter: openRouterProvider,
   openai: openAiProvider,
   anthropic: anthropicProvider,

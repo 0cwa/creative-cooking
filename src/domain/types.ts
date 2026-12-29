@@ -3,7 +3,7 @@ export type IngredientPreference = 1 | 2 | 3 | 4 | 5;
 export const PROVIDER_IDS = ['openrouter', 'openai', 'anthropic', 'gemini', 'mistral', 'webllm'] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
-export const DICTATION_ENGINES = ['browser', 'whisper'] as const;
+const DICTATION_ENGINES = ['browser', 'whisper'] as const;
 export type DictationEngine = (typeof DICTATION_ENGINES)[number];
 
 export const THEME_PREFERENCES = ['system', 'light', 'dark'] as const;

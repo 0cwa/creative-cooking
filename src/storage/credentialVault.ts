@@ -50,7 +50,3 @@ export function getOpenRouterKey(): Promise<string | null> {
 export function setOpenRouterKey(value: string): Promise<void> {
   return setProviderKey('openrouter', value);
 }
-
-export function clearOpenRouterKey(): Promise<void> {
-  return clearProviderKey('openrouter');
-}

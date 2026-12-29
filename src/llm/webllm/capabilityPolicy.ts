@@ -1,5 +1,4 @@
 export const WEBLLM_MODEL_ID = 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
-export const WEBLLM_MODEL_VRAM_MB = 879.04;
 export const WEBLLM_RECOMMENDED_FREE_BYTES = 1.5 * 1024 * 1024 * 1024;
 
 export type LocalCapabilitySnapshot = {

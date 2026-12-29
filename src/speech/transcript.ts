@@ -2,7 +2,7 @@ function normalizeSpeech(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-export function appendSpeech(existing: string, next: string): string {
+function appendSpeech(existing: string, next: string): string {
   const left = normalizeSpeech(existing);
   const right = normalizeSpeech(next);
   if (!left) return right;
