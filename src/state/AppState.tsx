@@ -456,7 +456,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       const fromItem = inventory.find(item => item.id === fromItemId);
       const intoItem = inventory.find(item => item.id === intoItemId);
       if (!fromItem || !intoItem) return current;
-      if (normalizeIngredientName(fromItem.name).toLocaleLowerCase() !== normalizeIngredientName(intoItem.name).toLocaleLowerCase()) {
+      if (normalizeIngredientName(fromItem.name).toLowerCase() !== normalizeIngredientName(intoItem.name).toLowerCase()) {
         return current;
       }
       const mergedIds = [...new Set([

@@ -231,6 +231,44 @@ test('offline count on a merged duplicate remains visible, updatable, and unrela
  const unrelatedMerge={version:1,kind:'inventory-item-merge',commandId:'bad-merge',effectId:'bad-merge',dependencyEffectIds:[itemsMap.get('item-flour').effectId,itemsMap.get('item-a').effectId],data:{fromItemId:'item-flour',intoItemId:'item-a',author:'a',at:later}};
  assert.throws(()=>checkPreconditions(peerA,unrelatedMerge),/MALFORMED_COMMAND/);
  assert.throws(()=>checkPreconditions(peerA,unrelatedMerge,{importing:true}),/MALFORMED_COMMAND/);
+
+ // S13: importing a merge targeting an already-absorbed item at the sender's causal snapshot is rejected.
+ commit(peerA,planInventoryAction({doc:peerA,before:projectLocalCooking(peerA).inventory,after:[...projectLocalCooking(peerA).inventory,{id:'item-d',name:'Batteries',counts:{}}],actionId:'d-create',author:'a',at:later}));
+ const mergesMap=peerA.getMap('inventory-merges');
+ const hijackAbsorbed={version:1,kind:'inventory-item-merge',commandId:'hijack',effectId:'hijack',dependencyEffectIds:[itemsMap.get('item-b').effectId,itemsMap.get('item-d').effectId,mergesMap.get('item-b').effectId],data:{fromItemId:'item-b',intoItemId:'item-d',author:'a',at:later}};
+ assert.throws(()=>checkPreconditions(peerA,hijackAbsorbed,{importing:true}),/CONFLICT/);
+});
+
+test('confirming an inherited count during a second merge writes it directly, and fallback compares UTC timestamps', async () => {
+ const {planInventoryAction}=await import('../app/inventory-actions.mjs');
+ const {projectLocalCooking}=await import('./app-projection.mjs');
+ // S11: item-a has inherited garage: 4 from item-b; merging newer item-c (garage: 8) while confirming 4 persists 4 directly.
+ const doc=new LoroDoc();doc.setPeerId('91');
+ const commit=(d,cmds)=>{for(const c of cmds){checkPreconditions(d,c);apply(d,c);}};
+ commit(doc,planInventoryAction({doc,before:[],after:[{id:'item-a',name:'Batteries',counts:{}}],actionId:'a',author:'a',at:'2026-01-01T10:00:00.000Z'}));
+ commit(doc,planInventoryAction({doc,before:projectLocalCooking(doc).inventory,after:[{id:'item-a',name:'Batteries',counts:{}},{id:'item-b',name:'Batteries',counts:{garage:4}}],actionId:'b',author:'a',at:'2026-01-01T11:00:00.000Z'}));
+ // Merge item-b into item-a without writing direct count on item-a.
+ const items=doc.getMap('inventory-items');
+ commit(doc,[{version:1,kind:'inventory-item-merge',commandId:'m-ba',effectId:'m-ba',dependencyEffectIds:[items.get('item-b').effectId,items.get('item-a').effectId],data:{fromItemId:'item-b',intoItemId:'item-a',author:'a',at:'2026-01-01T11:30:00.000Z'}}]);
+ assert.deepEqual(projectLocalCooking(doc).inventory,[{id:'item-a',name:'Batteries',counts:{garage:4},mergedIds:['item-b']}]);
+ commit(doc,planInventoryAction({doc,before:projectLocalCooking(doc).inventory,after:[...projectLocalCooking(doc).inventory,{id:'item-c',name:'Batteries',counts:{garage:8}}],actionId:'c',author:'a',at:'2026-01-01T12:00:00.000Z'}));
+ const beforeSecond=projectLocalCooking(doc).inventory;
+ const secondMerge=planInventoryAction({doc,before:beforeSecond,after:[{id:'item-a',name:'Batteries',counts:{garage:4},mergedIds:['item-b','item-c']}],actionId:'m-ca',author:'a',at:'2026-01-01T13:00:00.000Z'});
+ assert.ok(secondMerge.some(c=>c.kind==='inventory-count'&&c.data.itemId==='item-a'&&c.data.area==='garage'&&c.data.quantity===4));
+ commit(doc,secondMerge);
+ assert.deepEqual(projectLocalCooking(doc).inventory,[{id:'item-a',name:'Batteries',counts:{garage:4},mergedIds:['item-b','item-c']}]);
+
+ // S12: fallback timestamp comparison uses UTC instant, not raw string order (+02:00 12:00 = 10:00Z < 11:00Z).
+ const tzDoc=new LoroDoc();tzDoc.setPeerId('92');
+ commit(tzDoc,planInventoryAction({doc:tzDoc,before:[],after:[{id:'tz-a',name:'Tape',counts:{}}],actionId:'tza',author:'a',at:'2026-01-01T09:00:00Z'}));
+ commit(tzDoc,planInventoryAction({doc:tzDoc,before:projectLocalCooking(tzDoc).inventory,after:[{id:'tz-a',name:'Tape',counts:{}},{id:'tz-b',name:'Tape',counts:{garage:1}}],actionId:'tzb',author:'a',at:'2026-01-01T12:00:00+02:00'}));
+ commit(tzDoc,planInventoryAction({doc:tzDoc,before:projectLocalCooking(tzDoc).inventory,after:[...projectLocalCooking(tzDoc).inventory,{id:'tz-c',name:'Tape',counts:{garage:2}}],actionId:'tzc',author:'a',at:'2026-01-01T11:00:00Z'}));
+ const tzItems=tzDoc.getMap('inventory-items');
+ commit(tzDoc,[
+  {version:1,kind:'inventory-item-merge',commandId:'tzm1',effectId:'tzm1',dependencyEffectIds:[tzItems.get('tz-b').effectId,tzItems.get('tz-a').effectId],data:{fromItemId:'tz-b',intoItemId:'tz-a',author:'a',at:'2026-01-01T13:00:00Z'}},
+  {version:1,kind:'inventory-item-merge',commandId:'tzm2',effectId:'tzm2',dependencyEffectIds:[tzItems.get('tz-c').effectId,tzItems.get('tz-a').effectId],data:{fromItemId:'tz-c',intoItemId:'tz-a',author:'a',at:'2026-01-01T13:01:00Z'}}
+ ]);
+ assert.equal(projectLocalCooking(tzDoc).inventory[0].counts.garage,2);
 });
 
 test('pilot-off purchase option buys ordinary checked groceries without touching checked inventory needs', () => {

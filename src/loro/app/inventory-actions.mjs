@@ -32,12 +32,17 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
     const prevMerged = new Set(old?.mergedIds ?? []);
     const nextMerged = new Set(item.mergedIds ?? []);
     for (const id of prevMerged) if (!nextMerged.has(id)) throw Error('UNSUPPORTED_EDIT');
+    let hasNewMerges = false;
     for (const id of nextMerged) {
       if (prevMerged.has(id)) continue;
       if (absorbedBy.has(id)) throw Error('UNSUPPORTED_EDIT');
       absorbedBy.set(id, item.id);
+      hasNewMerges = true;
     }
-    const changedAreas = inventoryAreas.filter(area => old?.counts[area] !== item.counts[area]);
+    const changedAreas = inventoryAreas.filter(area => (
+      old?.counts[area] !== item.counts[area]
+      || (hasNewMerges && item.counts[area] !== undefined && !knownCounts[inventoryCountKey(item.id, area)])
+    ));
     const creation = existing?.effectId ?? add('inventory-item-create', {itemId: item.id, name: item.name});
     for (const area of changedAreas) {
       if (live?.counts[area] !== old?.counts[area]) throw Error('REBASE_REQUIRED');
@@ -56,7 +61,7 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
     }
     const fromRec = knownItems[fromId], intoRec = knownItems[intoId];
     if (!fromRec || !intoRec) throw Error('REBASE_REQUIRED');
-    if (normalizeIngredientName(fromRec.name).toLocaleLowerCase() !== normalizeIngredientName(intoRec.name).toLocaleLowerCase()) {
+    if (normalizeIngredientName(fromRec.name).toLowerCase() !== normalizeIngredientName(intoRec.name).toLowerCase()) {
       throw Error('UNSUPPORTED_EDIT');
     }
     if (resolveCanonicalInventoryId(knownMerges, knownItems, fromId) !== fromId ||

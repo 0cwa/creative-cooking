@@ -255,13 +255,13 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
     const items=doc.getMap(inventoryItems).toJSON(),merges=doc.getMap(inventoryMerges).toJSON();
     const from=items[d.fromItemId],into=items[d.intoItemId];
     if(!from||!into||!c.dependencyEffectIds.includes(from.effectId)||!c.dependencyEffectIds.includes(into.effectId))throw Error('MISSING_DEPENDENCY');
-    if(normalizeIngredientName(from.name).toLocaleLowerCase()!==normalizeIngredientName(into.name).toLocaleLowerCase())throw Error('MALFORMED_COMMAND');
+    if(normalizeIngredientName(from.name).toLowerCase()!==normalizeIngredientName(into.name).toLowerCase())throw Error('MALFORMED_COMMAND');
     if(!replaying){
       const previous=merges[d.fromItemId];
       if(previous&&!c.dependencyEffectIds.includes(previous.effectId))throw Error('MISSING_DEPENDENCY');
+      if(resolveCanonicalInventoryId(merges,items,d.fromItemId)!==d.fromItemId||
+         resolveCanonicalInventoryId(merges,items,d.intoItemId)!==d.intoItemId)throw Error('CONFLICT');
     }
-    if(!importing&&!replaying&&(resolveCanonicalInventoryId(merges,items,d.fromItemId)!==d.fromItemId||
-       resolveCanonicalInventoryId(merges,items,d.intoItemId)!==d.intoItemId))throw Error('CONFLICT');
   }
   if(c.kind==='inventory-count'||c.kind==='shopping-item-create'&&d.inventory){
     const item=doc.getMap(inventoryItems).get(d.inventory?.itemId??d.itemId);

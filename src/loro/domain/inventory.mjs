@@ -8,13 +8,17 @@ export function inventoryCountKey(itemId, area) {
   return JSON.stringify([itemId, area]);
 }
 
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function resolveCanonicalInventoryId(merges, items, id) {
   const path = [];
   let current = id;
   while (current && Object.hasOwn(items, current)) {
     const cycleStart = path.indexOf(current);
     if (cycleStart !== -1) {
-      return path.slice(cycleStart).sort()[0];
+      return path.slice(cycleStart).sort(compareCodeUnits)[0];
     }
     path.push(current);
     const next = merges[current]?.intoItemId;
@@ -25,18 +29,18 @@ export function resolveCanonicalInventoryId(merges, items, id) {
 }
 
 function countOrder(effects, entry, itemId) {
-  const at = typeof effects?.[entry?.effectId]?.command?.data?.at === 'string'
-    ? effects[entry.effectId].command.data.at
-    : '';
+  const rawAt = effects?.[entry?.effectId]?.command?.data?.at;
+  const parsed = typeof rawAt === 'string' ? Date.parse(rawAt) : Number.NaN;
+  const epoch = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
   const effectId = typeof entry?.effectId === 'string' ? entry.effectId : '';
-  return [at, effectId, itemId];
+  return [epoch, effectId, itemId];
 }
 
 function compareOrder(a, b) {
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return a[i].localeCompare(b[i]);
-  }
-  return 0;
+  if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+  const effectCmp = compareCodeUnits(a[1], b[1]);
+  if (effectCmp !== 0) return effectCmp;
+  return compareCodeUnits(a[2], b[2]);
 }
 
 export function projectInventory(state) {
@@ -57,9 +61,9 @@ export function projectInventory(state) {
   }
   return Object.entries(items)
     .filter(([id]) => canonical.get(id) === id)
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(([id, item]) => {
-      const mergedIds = absorbed.get(id)?.sort() ?? [];
+      const mergedIds = absorbed.get(id)?.sort(compareCodeUnits) ?? [];
       return {
         id,
         name: item.name,

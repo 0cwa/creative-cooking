@@ -62,7 +62,7 @@ export default function InventoryScreen() {
   }
   const duplicateGroups = new Map<string, InventoryItem[]>();
   for (const item of items) {
-    const key = normalizeIngredientName(item.name).toLocaleLowerCase();
+    const key = normalizeIngredientName(item.name).toLowerCase();
     const list = duplicateGroups.get(key) ?? [];
     list.push(item);
     duplicateGroups.set(key, list);
@@ -132,7 +132,7 @@ export default function InventoryScreen() {
         setError('Enter an item name.');
         return;
       }
-      if (items.some(item => item.name.toLocaleLowerCase() === itemName.toLocaleLowerCase())) {
+      if (items.some(item => normalizeIngredientName(item.name).toLowerCase() === itemName.toLowerCase())) {
         setError('Use Record count on the existing item.');
         return;
       }
@@ -238,7 +238,7 @@ export default function InventoryScreen() {
               </View>
             )}
             {items.map(item => {
-              const group = duplicateGroups.get(normalizeIngredientName(item.name).toLocaleLowerCase()) ?? [item];
+              const group = duplicateGroups.get(normalizeIngredientName(item.name).toLowerCase()) ?? [item];
               const isDuplicate = group.length > 1;
               const duplicateIndex = group.findIndex(entry => entry.id === item.id);
               const needListId = needListByItemId.get(item.id);
