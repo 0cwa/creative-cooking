@@ -29,6 +29,7 @@ const validAcquisition = (entry, itemIds) =>
   exact(entry,['shoppingItemId','itemId','area','quantity']) && itemIds.includes(entry.shoppingItemId) &&
   str(entry.itemId) && isInventoryArea(entry.area) && Number.isSafeInteger(entry.quantity) && entry.quantity>0;
 const date = v => str(v) && Number.isFinite(Date.parse(v));
+const isoInstant = v => str(v) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
 const mutationFields={pantry:['name','preference','createdAt','updatedAt','removed'],recipe:['title','description','portions','ingredients','steps','stepIds','notes','createdAt','updatedAt','removed']};
 const jsonValue=v=>v===null || typeof v==='string' || typeof v==='boolean' || (typeof v==='number' && Number.isFinite(v)) || dense(v,jsonValue) || (v && typeof v==='object' && Object.getPrototypeOf(v)===Object.prototype && Object.values(v).every(jsonValue));
 const validMutation=m=>{if (!exact(m,['collection','id','field','value']) || !Object.hasOwn(mutationFields,m.collection) || !str(m.id) || !mutationFields[m.collection].includes(m.field) || !jsonValue(m.value)) return false; const {field,value}=m; if(field==='removed')return typeof value==='boolean';if(field==='createdAt'||field==='updatedAt')return date(value);if(field==='preference')return Number.isInteger(value)&&value>=1&&value<=5;if(field==='portions')return Number.isSafeInteger(value)&&value>0;if(['name','title'].includes(field))return str(value);if(field==='description')return typeof value==='string';if(field==='notes')return Array.isArray(value)&&value.every(x=>typeof x==='string');if(field==='ingredients'||field==='steps'||field==='stepIds')return Array.isArray(value);return false;};
@@ -98,15 +99,15 @@ export function validate(c) {
       break;
     }
     case 'inventory-item-create':
-      if(!exact(d,['itemId','name','author','at'])||!str(d.itemId)||!str(d.name)||!str(d.author)||!date(d.at))fail();
+      if(!exact(d,['itemId','name','author','at'])||!str(d.itemId)||!str(d.name)||!str(d.author)||!isoInstant(d.at))fail();
       break;
     case 'inventory-count':
       if(!exact(d,['itemId','area','quantity','author','at'])||!str(d.itemId)||!isInventoryArea(d.area)||
-         !Number.isSafeInteger(d.quantity)||d.quantity<0||!str(d.author)||!date(d.at))fail();
+         !Number.isSafeInteger(d.quantity)||d.quantity<0||!str(d.author)||!isoInstant(d.at))fail();
       break;
     case 'inventory-item-merge':
       if(!exact(d,['fromItemId','intoItemId','author','at'])||!str(d.fromItemId)||!str(d.intoItemId)||
-         d.fromItemId===d.intoItemId||!str(d.author)||!date(d.at))fail();
+         d.fromItemId===d.intoItemId||!str(d.author)||!isoInstant(d.at))fail();
       break;
     case 'pantry-create':
       if (!exact(d,['itemId','name','preference','at','author']) || !str(d.itemId) || !str(d.name) || !Number.isInteger(d.preference) || d.preference<1 || d.preference>5 || !date(d.at) || !str(d.author)) fail();
@@ -234,7 +235,7 @@ export function validateOperations(c, changes) {
  * Keep a mixed-schema update in the inbox when applying it would mask another
  * device's older whole-item intent or change the baseline of a field edit. */
 export function checkShoppingCompatibility(doc,command){const c=validate(command),d=c.data;if(c.kind==='shopping-item-put'&&Object.keys(doc.getMap(mapName('shopping-item-fields',d.itemId)).toJSON()).length)throw Error('SHOPPING_SCHEMA_CONFLICT');if(['shopping-item-field','shopping-list-field'].includes(c.kind)){try{checkPreconditions(doc,c,{importing:true,shoppingCompatibility:true})}catch(e){if(['MISSING_DEPENDENCY','STALE_CYCLE'].includes(e?.message))throw Error('SHOPPING_SCHEMA_CONFLICT');throw e}}}
-export function checkPreconditions(doc, command, {importing=false,replaying=false,shoppingCompatibility=false,recipeSource}={}) {
+export function checkPreconditions(doc, command, {importing=false,replaying=false,shoppingCompatibility=false,recipeSource,isCausalEffect=null}={}) {
   const c=validate(command), d=c.data;
   if(c.kind==='chef-accept' && !importing && !doc.getMap(proposalMapName(d.conversationId,d.proposalId)).get('proposal')) throw new Error('PROPOSAL_NOT_PENDING');
   const external=d.recipeSource;
@@ -252,7 +253,8 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
   }
   if(c.kind==='inventory-item-create'&&doc.getMap(inventoryItems).get(d.itemId))throw Error('CONFLICT');
   if(c.kind==='inventory-item-merge'){
-    const items=doc.getMap(inventoryItems).toJSON(),merges=doc.getMap(inventoryMerges).toJSON();
+    const items=doc.getMap(inventoryItems).toJSON(),allMerges=doc.getMap(inventoryMerges).toJSON();
+    const merges=isCausalEffect?Object.fromEntries(Object.entries(allMerges).filter(([,v])=>isCausalEffect(v?.effectId))):allMerges;
     const from=items[d.fromItemId],into=items[d.intoItemId];
     if(!from||!into||!c.dependencyEffectIds.includes(from.effectId)||!c.dependencyEffectIds.includes(into.effectId))throw Error('MISSING_DEPENDENCY');
     if(normalizeIngredientName(from.name).toLowerCase()!==normalizeIngredientName(into.name).toLowerCase())throw Error('MALFORMED_COMMAND');

@@ -269,6 +269,28 @@ test('confirming an inherited count during a second merge writes it directly, an
   {version:1,kind:'inventory-item-merge',commandId:'tzm2',effectId:'tzm2',dependencyEffectIds:[tzItems.get('tz-c').effectId,tzItems.get('tz-a').effectId],data:{fromItemId:'tz-c',intoItemId:'tz-a',author:'a',at:'2026-01-01T13:01:00Z'}}
  ]);
  assert.equal(projectLocalCooking(tzDoc).inventory[0].counts.garage,2);
+
+ // S12: zoneless timestamps are rejected by inventory command validation.
+ for(const bad of [
+  {version:1,kind:'inventory-item-create',commandId:'z1',effectId:'z1',dependencyEffectIds:[],data:{itemId:'z',name:'Tape',author:'a',at:'2026-01-01T12:00:00'}},
+  {version:1,kind:'inventory-count',commandId:'z2',effectId:'z2',dependencyEffectIds:[],data:{itemId:'z',area:'garage',quantity:1,author:'a',at:'2026-01-01T12:00:00'}},
+  {version:1,kind:'inventory-item-merge',commandId:'z3',effectId:'z3',dependencyEffectIds:[],data:{fromItemId:'z',intoItemId:'y',author:'a',at:'2026-01-01T12:00:00'}}
+ ])assert.throws(()=>validate(bad),/MALFORMED_COMMAND/);
+
+ // S13: shared-draft reconstruction accepts concurrent reverse merges via isCausalEffect while still rejecting causal hijacks.
+ const recDoc=new LoroDoc();recDoc.setPeerId('93');
+ commit(recDoc,planInventoryAction({doc:recDoc,before:[],after:[{id:'ra',name:'Batteries',counts:{}}],actionId:'ra',author:'a',at}));
+ commit(recDoc,planInventoryAction({doc:recDoc,before:projectLocalCooking(recDoc).inventory,after:[{id:'ra',name:'Batteries',counts:{}},{id:'rb',name:'Batteries',counts:{}}],actionId:'rb',author:'b',at}));
+ commit(recDoc,planInventoryAction({doc:recDoc,before:projectLocalCooking(recDoc).inventory,after:[...projectLocalCooking(recDoc).inventory,{id:'rc',name:'Batteries',counts:{}}],actionId:'rc',author:'c',at}));
+ const recItems=recDoc.getMap('inventory-items');
+ const m1={version:1,kind:'inventory-item-merge',commandId:'m1',effectId:'m1',dependencyEffectIds:[recItems.get('rb').effectId,recItems.get('ra').effectId],data:{fromItemId:'rb',intoItemId:'ra',author:'a',at:later}};
+ const m2={version:1,kind:'inventory-item-merge',commandId:'m2',effectId:'m2',dependencyEffectIds:[recItems.get('ra').effectId,recItems.get('rb').effectId],data:{fromItemId:'ra',intoItemId:'rb',author:'b',at:later}};
+ const hijack={version:1,kind:'inventory-item-merge',commandId:'m3',effectId:'m3',dependencyEffectIds:[recItems.get('rb').effectId,recItems.get('rc').effectId,'m1'],data:{fromItemId:'rb',intoItemId:'rc',author:'c',at:later}};
+ commit(recDoc,[m1]);
+ // m1 is concurrent with m2 (not a causal ancestor of m2) -> allowed in shared draft reconstruction.
+ assert.doesNotThrow(()=>checkPreconditions(recDoc,m2,{importing:true,isCausalEffect:id=>id!=='m1'}));
+ // m1 IS a causal ancestor of hijack -> still rejected in shared draft reconstruction.
+ assert.throws(()=>checkPreconditions(recDoc,hijack,{importing:true,isCausalEffect:()=>true}),/CONFLICT/);
 });
 
 test('pilot-off purchase option buys ordinary checked groceries without touching checked inventory needs', () => {

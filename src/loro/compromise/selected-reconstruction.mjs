@@ -61,7 +61,7 @@ export async function reconstructSelectedRetention(runtime,{reportHash,selectedE
       proof.policies.some(hash=>!disclosurePolicyHashes?.includes(hash)))throw Error('INVALID_SOURCE_PROOF');
     recipeSource=linked.source;
    }
-   checkPreconditions(doc,command,{importing:true,recipeSource});
+   checkPreconditions(doc,command,{importing:true,recipeSource,isCausalEffect:id=>!byId.has(id)||ancestors(row,id)});
    apply(doc,command);
    applied.set(row.effectId,row);
   } catch(error){reason='RECONSTRUCTION_'+(error.message||'INVALID');}

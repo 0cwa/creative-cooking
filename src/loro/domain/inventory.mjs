@@ -28,9 +28,11 @@ export function resolveCanonicalInventoryId(merges, items, id) {
   return id;
 }
 
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 function countOrder(effects, entry, itemId) {
   const rawAt = effects?.[entry?.effectId]?.command?.data?.at;
-  const parsed = typeof rawAt === 'string' ? Date.parse(rawAt) : Number.NaN;
+  const parsed = typeof rawAt === 'string' && ISO_INSTANT.test(rawAt) ? Date.parse(rawAt) : Number.NaN;
   const epoch = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
   const effectId = typeof entry?.effectId === 'string' ? entry.effectId : '';
   return [epoch, effectId, itemId];
