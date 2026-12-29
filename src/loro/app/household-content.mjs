@@ -6,7 +6,8 @@ import {openSelectedRecipeCatalog,openShoppingRecipeCatalog,projectSelectedRecip
 
 /** Use the platform's shared workspace operation boundary for reads and saves. */
 export function bindHouseholdContent({runtime,withCurrent=use=>use(),sequences,disclosure,originalRecipeDocuments=false,shoppingRecipeCopies=false}) {
- const readOnly=()=>{const a=runtime.authority;return !!(a?.activatedPolicy||a?.returnedPolicy||a?.adultRemoval);};
+ const readOnly=()=>{const a=runtime.authority;return !!(a?.activatedPolicy||a?.returnedPolicy||a?.adultRemoval||
+  a?.draftRotation&&!runtime.draftRotationWritable);};
  const fixedDocumentSet=()=>readOnly()||!!runtime.authority?.draftRotation;
  async function recipeRuntime(recipeId){
   if(recipeId===undefined)return runtime;

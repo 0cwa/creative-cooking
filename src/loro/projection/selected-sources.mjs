@@ -1,3 +1,4 @@
+import {createSourceVerifier} from '../disclosure/source-proof.mjs';
 import {openSelectedRecipeCatalog,openShoppingRecipeCatalog} from '../app/selected-recipe-catalog.mjs';
 import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
 import {domain} from '../authority/validator.mjs';
@@ -72,16 +73,18 @@ async function validateManifest(manifest, record, selected, pin, provider, admit
 
 /** Check a signed observation against a locally pinned, independently retained
  * public parent. Revisions describe the publisher's database, not this peer's. */
-export async function verifySelectedSourceSet({storage,scope,pin,provider,signed}) {
+export async function verifySelectedSourceSet({storage,scope,pin,provider,signed,publicRotation=false}) {
   signed = structuredClone(signed);
   if (!exact(signed,['manifest','deviceId','signature']) || !id(signed.deviceId) ||
     typeof signed.signature !== 'string' || !/^[a-f0-9]{128}$/.test(signed.signature)) throw Error('INVALID_SOURCE_SET');
-  const {record,state,nodes} = await verifyPublicParent(storage,scope,pin,provider);
+  const {record,state,nodes} = await verifyPublicParent(storage,scope,pin,provider,{publicRotation});
   const selected = nodes.get(state.activeHead);
   let admittedMembers=[];
   const item=state.events.find(item=>item.admission?.grant.admissionEventHash===state.activeHead && item.admission.manifest?.version===5);
-  if((signed.manifest?.version===2)!==!!item)throw Error('INVALID_SOURCE_SET');
-  if(item)admittedMembers=item.admission.manifest.entries.slice(1).map(({recipeId,documentId})=>({recipeId,documentId}));
+  const rotation=publicRotation&&state.events.find(item=>item.rotation?.grant?.eventHash===state.activeHead&&[7,8].includes(item.rotation.manifest?.version));
+  if((signed.manifest?.version===2)!==!!(item||rotation))throw Error('INVALID_SOURCE_SET');
+  const manifest=item?.admission.manifest||rotation?.rotation?.manifest;
+  if(manifest)admittedMembers=manifest.entries.slice(1).map(({recipeId,documentId})=>({recipeId,documentId}));
   await validateManifest(signed.manifest,record,selected,pin,provider,admittedMembers);
   const author = selected.devices.find(device => device.active && device.deviceId === signed.deviceId);
   const signature = Uint8Array.from(signed.signature.match(/../g),pair => parseInt(pair,16));
@@ -92,15 +95,31 @@ export async function verifySelectedSourceSet({storage,scope,pin,provider,signed
 
 const visible = doc => Object.fromEntries(Object.entries(doc.toJSON()).filter(([,value]) => Object.keys(value).length));
 
-async function authenticateSource(runtime,bytes,doc,verifyCheckpointHistory) {
+async function authenticateSource(runtime,bytes,doc,{verifyCheckpointHistory,publicRotation,service,expectedAuthority}) {
   if (bytes === null) return;
-  const replay = await replayAuthenticated({runtime,checkpoint:bytes,verifyCheckpointHistory});
+  const draftRotation=publicRotation&&runtime.authority.draftRotation;
+  if(draftRotation){
+    const {snapshot}=((await runtime.authorization()).pairedSeed??{});
+    if(snapshot?.length===bytes.length&&snapshot.every((byte,index)=>byte===bytes[index]))return;
+  }
+  const replay = await replayAuthenticated({runtime,checkpoint:bytes,verifyCheckpointHistory,useDraftRotationSeed:!!draftRotation});
   if (replay.held.length || !same(visible(doc),visible(replay.doc))) throw Error('INCOMPLETE_SOURCE');
+  if(draftRotation){
+    if(!service)throw Error('SOURCE_PROVENANCE_REQUIRED');
+    const context=await service.authority();
+    if(!same(context.resolved.expectedAuthority,expectedAuthority))throw Error('STALE_AUTHORITY');
+    const verify=createSourceVerifier({runtime,service,context,allowIncomplete:true,selectedDocument:doc});
+    for(const {command} of replay.applied){
+      const proof=await verify(command.effectId);
+      if(!same(command,proof.command))throw Error('SOURCE_PROVENANCE_REQUIRED');
+    }
+    return {verify,service,context};
+  }
 }
 
 /** Capture and authenticate the complete source set, then recheck every
  * document and catalog entry together before returning the signed observation. */
-export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=false}={}) {
+export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=false,publicRotation=false,service}={}) {
   const catalog = await openSelectedRecipeCatalog(runtime,undefined,MAX_SELECTED_CHILDREN);
   const {binding,expectedAuthority,parent,entries,catalogRevision,children} = catalog;
   const {provider,rootPin} = runtime.authority;
@@ -110,15 +129,16 @@ export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=
   if(admitted.length+entries.length>MAX_SELECTED_CHILDREN || admitted.some(member=>entries.some(entry=>entry.recipeId===member.recipeId||entry.documentId===member.documentId)))throw Error('CONFLICT');
   const guard = {binding,expectedAuthority,catalogRevision,...(auth.members?{members:[]}:{}),root:parent.storedBytes === null ? null :
     {documentId:binding.sourceDocumentId,revision:parent.revision,bytes:parent.storedBytes},entries};
-  await authenticateSource(runtime,parent.storedBytes,parent.doc,verifyCheckpointHistory);
+  const proofOptions={verifyCheckpointHistory,publicRotation,service,expectedAuthority};
+  const rootProvenance=await authenticateSource(runtime,parent.storedBytes,parent.doc,proofOptions);
   const manifestChildren = [];
-  const sources = [{runtime,revision:parent.revision,bytes:parent.storedBytes,doc:parent.doc}];
+  const sources = [{runtime,revision:parent.revision,bytes:parent.storedBytes,doc:parent.doc,...(rootProvenance?{rotationProvenance:rootProvenance}:{})}];
   entries.sort((left,right) => left.recipeId < right.recipeId ? -1 : 1);
   for (const entry of entries) {
     const childRuntime = await runtime.forRecipe(entry.recipeId);
     const {doc}=children.get(entry.recipeId);
-    await authenticateSource(childRuntime,entry.bytes,doc,verifyCheckpointHistory);
-    sources.push({runtime:childRuntime,revision:entry.revision,bytes:entry.bytes,doc});
+    const rotationProvenance=await authenticateSource(childRuntime,entry.bytes,doc,proofOptions);
+    sources.push({runtime:childRuntime,revision:entry.revision,bytes:entry.bytes,doc,...(rotationProvenance?{rotationProvenance}:{})});
     manifestChildren.push({recipeId:entry.recipeId,documentId:entry.documentId,revision:entry.revision,
       checkpointHash:await sourceSnapshotHash(provider,entry.bytes),creationEffectId:entry.effectId,
       creationObjectId:entry.objectId,creationParentRevision:entry.sourceRevision});
@@ -129,9 +149,9 @@ export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=
     capturedBytes+=child.storedBytes.length;
     if(child.storedBytes.length>MAX_SELECTED_SOURCE_BYTES||capturedBytes>MAX_SELECTED_SET_BYTES)throw Error('TOO_LARGE');
     const childRuntime=await runtime.forRecipe(member.recipeId);
-    await authenticateSource(childRuntime,child.storedBytes,child.doc,verifyCheckpointHistory);
+    const rotationProvenance=await authenticateSource(childRuntime,child.storedBytes,child.doc,proofOptions);
     guard.members.push({recipeId:member.recipeId,documentId:member.documentId,revision:child.revision,bytes:child.storedBytes});
-    sources.push({runtime:childRuntime,revision:child.revision,bytes:child.storedBytes,doc:child.doc,admitted:true});
+    sources.push({runtime:childRuntime,revision:child.revision,bytes:child.storedBytes,doc:child.doc,admitted:true,...(rotationProvenance?{rotationProvenance}:{})});
     manifestChildren.push({recipeId:member.recipeId,documentId:member.documentId,revision:child.revision,
       checkpointHash:await sourceSnapshotHash(provider,child.storedBytes),creationEffectId:null,creationObjectId:null,creationParentRevision:null});
   }
@@ -151,7 +171,7 @@ export async function observeSelectedSourceSet(runtime,{verifyCheckpointHistory=
   const signature = await provider.sign(signingKeyRefs[deviceId],
     domain('selected-household-sources-v1',{manifest,deviceId}));
   const signed = {manifest,deviceId,signature:hex(signature)};
-  await verifySelectedSourceSet({storage:runtime.storage,scope:expectedAuthority.scope,pin:rootPin,provider,signed});
+  await verifySelectedSourceSet({storage:runtime.storage,scope:expectedAuthority.scope,pin:rootPin,provider,signed,publicRotation});
   const checked = await runtime.storage.checkSelectedHouseholdSources(guard);
   if (!checked.ok) throw Error(checked.error.code);
   return {signed,sources,guard};

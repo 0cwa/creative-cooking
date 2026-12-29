@@ -111,20 +111,20 @@ async function openLockedWorkspace(name:string,create:boolean,initialPolicy:Retu
   const returnedPolicy=!selected?originalHouse.returnedPolicy:undefined;
   const adultRemoval=selected?.adultRemoval??(!selected?originalHouse.adultRemoval:undefined);
   const draftRotation=selected?.draftRotation??(!selected?originalHouse.draftRotation:undefined);
-  const readOnlyPolicy=activatedPolicy||returnedPolicy||adultRemoval;
-  const restrictedAuthority=readOnlyPolicy||draftRotation;
   const householdRuntime=await openWorkspaceHouseholdRuntime({storage:db.storage,resolved:house,installedSet,activatedPolicy,returnedPolicy,adultRemoval,draftRotation,
    pin:activePin,provider,sodium,keys,signing:{...signing,publicKey:signingRef},wrapping,LoroDoc,decodeImportBlobMeta});
+  const readOnlyPolicy=activatedPolicy||returnedPolicy||adultRemoval||draftRotation&&!householdRuntime.draftRotationWritable;
+  const restrictedAuthority=readOnlyPolicy||draftRotation;
   const disclosure=disclosureService({storage:db.storage,scope:activeScope,rootPin:activePin,provider,deviceId:r.device,
    installedSet:installedSet?{...installedSet,sodium,LoroDoc}:null,
-   draftRotation:draftRotation?{...householdRuntime.authority.draftRotation.options,LoroDoc}:undefined});
+   draftRotation:householdRuntime.draftRotationWritable?{...householdRuntime.authority.draftRotation.options,LoroDoc}:undefined});
   const originalRecipeDocuments=!selected&&!installedSet&&!restrictedAuthority;
   const shoppingRecipeCopies=!!installedSet||originalRecipeDocuments;
   const cooking=cookingFiles({runtime:householdRuntime,service:disclosure,
    recipeCatalogVersion:installedSet||draftRotation||originalRecipeDocuments?1:null,allowRecipeSources:shoppingRecipeCopies});
   const selectedId=selected?.scope.id??null;
   const direct=!readOnlyPolicy&&typeof globalThis.RTCPeerConnection==='function'?cookingDirect({runtime:householdRuntime,provider,cooking,assertSelected:()=>selection.assertCurrent(selectedId),withSelected:(use:()=>Promise<unknown>)=>selection.withCurrent(selectedId,use)}):null;
-  const bootstrapPolicy=restrictedAuthority?{needsSetup:false,needsRenewal:!!draftRotation}:await bootstrapDisclosurePolicy(db.storage,activeScope.id,disclosure);
+  const bootstrapPolicy=restrictedAuthority?{needsSetup:false,needsRenewal:householdRuntime.draftRotationWritable}:await bootstrapDisclosurePolicy(db.storage,activeScope.id,disclosure);
   ceremonyStore=await openSessionStore(`${name}-household-ceremonies`);
   const recovery=workspaceRecovery({sodium,keys,run:db.recoveryTransaction,storage:db.storage,master,masterId:'workspace-master',scopeId:selectedPersonal.scopeId,deviceId:r.device,pin:selectedPersonal.pin,provider});
   const recoveryImport=workspaceRecoveryImport({sodium,keys,run:db.recoveryTransaction,storage:db.storage,master,masterId:'workspace-master',
@@ -147,7 +147,7 @@ async function openLockedWorkspace(name:string,create:boolean,initialPolicy:Retu
   const withCurrent = <T,>(use:(revision:number)=>Promise<T>)=>selection.withCurrent(selectedId,use);
   const workspaceSequences={reserve:(scopeId:string,operationId:string)=>{
    if(scopeId===selectedPersonal.scopeId)return sequences!.reserve(r.personal,operationId);
-   if(adultRemoval)throw Error('READ_ONLY_WORKSPACE');
+   if(adultRemoval||draftRotation&&!householdRuntime.draftRotationWritable)throw Error('READ_ONLY_WORKSPACE');
    return selected&&scopeId===activeScope.id?joinedSequences.reserve(scopeId,operationId):sequences!.reserve(scopeId,operationId);
   }};
   const policyBranches=await bindPolicyBranches({runtime:householdRuntime,keys,service:disclosure,sodium,withCurrent,eligible:!selected&&!installedSet&&!returnedPolicy&&!adultRemoval&&!draftRotation,activated:!!activatedPolicy});

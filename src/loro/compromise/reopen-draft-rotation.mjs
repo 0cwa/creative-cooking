@@ -18,14 +18,17 @@ export async function verifyRetainedDraftRotationRecipient({storage,scope,operat
  try {envelope=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(saved.proof));}catch{throw Error('INVALID_PROOF');}
  const body=envelope?.[2],purpose=`draft-rotation-recipient-receipt-v${saved.version}`;
  if(saved.version!==2||!Array.isArray(envelope)||envelope.length!==3||envelope[0]!=='creative-cooking/authority-candidate/v1'||envelope[1]!==purpose||body?.version!==saved.version||!same(saved.proof,domain(purpose,body)))throw Error('INVALID_PROOF');
- const view={readPairingAuthority:async()=>({ok:true,value:structuredClone(saved.expected)})};
- const local=await verifyPublicParent(view,scope,pin,provider);
- const recipient=local.nodes.get(local.state.activeHead).devices.find(d=>d.active&&d.deviceId===recipientDeviceId);
- if(!recipient||saved.recipientDeviceId!==recipientDeviceId||!await verifySignature(provider,recipient.signingKeyRef,envelope[1],body,saved.signature))throw Error('INVALID_PROOF');
  const publisherProof=saved.publisherProof;
  if(body.publisherProofHash!==await bytesCommitment(provider,'draft-rotation-publisher-proof-v2',publisherProof))throw Error('INVALID_PROOF');
  try {publisher=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(publisherProof))[2].body;}catch{throw Error('INVALID_PROOF');}
- const proposal={item:publisher.item,grant:publisher.grant,manifest:publisher.manifest,recipientBindings:publisher.recipientBindings};
+ const recovery=publisher.manifest?.version===8, subject=publisher.item?.event?.subject;
+ const view={readPairingAuthority:async()=>({ok:true,value:structuredClone(saved.expected)})};
+ const local=await verifyPublicParent(view,scope,pin,provider,{publicRotation:recovery});
+ const signer=recovery&&subject?.deviceId===recipientDeviceId?subject.signingKeyRef:
+  local.nodes.get(local.state.activeHead).devices.find(d=>d.active&&d.deviceId===recipientDeviceId)?.signingKeyRef;
+ if(!signer||saved.recipientDeviceId!==recipientDeviceId||!await verifySignature(provider,signer,envelope[1],body,saved.signature))throw Error('INVALID_PROOF');
+ const proposal={item:publisher.item,grant:publisher.grant,manifest:publisher.manifest,recipientBindings:publisher.recipientBindings,
+  ...(recovery?{recoveryProof:publisher.recoveryProof}:{})};
  const retainedRelease={bytes:saved.ciphertext,proof:publisherProof,publisherRecord:saved.publisherRecord,proposal};
  if((release && !same(release,retainedRelease)) || (localSelection && !same(localSelection,body.selection)))throw Error('RETRY_MISMATCH');
  expectedRevision ??= saved.expected.revision; confirmedHead ??= body.eventHash; confirmedGrantHash ??= body.grantHash;

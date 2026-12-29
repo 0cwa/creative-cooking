@@ -1,6 +1,10 @@
 import {publishHouseholdRecovery, publishReviewedRevocation, readAuthority, resolveHistoricalAuthority, verifyAuthority, verifiedRevocationDraft} from '../authority/chain.mjs';
 import {domain, remainingRotationDevices, removedDevice, validAdmissionPolicy} from '../authority/validator.mjs';
 import {ADULT_REMOVAL_SOURCE, RECOVERY_SOURCE, digest, exact, grantBody, hex, same, verifyRevocation, verifySignature, checkRecipientBinding, projectRemovalSeed} from '../compromise/revocation.mjs';
+import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
+import {openSelectedRecipeCatalog} from './selected-recipe-catalog.mjs';
+import {prepareAdultRemovalDocumentSet} from '../projection/current-document-set.mjs';
+import {verifyDraftRotationGrant} from '../compromise/draft-rotation-grant.mjs';
 import {projectCurrentSeed} from '../compromise/current-seed.mjs';
 import {canonicalReportBytes, evidenceSha256, manifestDigest, validateReport, verifyReport} from '../compromise/report.mjs';
 import {sealHouseholdFile, installHouseholdFile} from '../pairing/household-file.mjs';
@@ -15,23 +19,31 @@ const suiteId='candidate-ed25519-xchacha20-sealedbox-v1';
 /** Public messages carry signatures and hashes. Only recipient files carry the
  * clean seed and the wrapped fresh key. */
 export function householdRevocation({
-  storage, scope, pin, provider, sodium, master, runtime, deviceId, adultId,
+  storage, scope, pin, provider, sodium, master, runtime, service=runtime.disclosure, deviceId, adultId,
   signingKey, wrappingPublicKey, store, withSecrets, LoroDoc, randomUUID, sha256=evidenceSha256
 }) {
   const reviews=storage.compromise;
   const slot=JSON.stringify(['household-revocation-notices',scope.id,pin]);
   const sign=async (purpose,body)=>hex(await provider.sign(signingKey,domain(purpose,body)));
   const notices=()=>store.transaction(tx=>tx.get(slot)??[],{readOnly:true});
-  async function authority() {
+  async function authority(publicRotation=false) {
+    if(publicRotation){
+      const verified=await verifyPublicParent(storage,scope,pin,provider,{publicRotation:true});
+      const {record,state,nodes}=verified;
+      return {...verified,activeHead:state.activeHead,revision:record.revision,parent:nodes.get(state.activeHead)};
+    }
     const current=await readAuthority(storage,scope,pin,provider);
     const {nodes}=await verifyAuthority(current.state,pin,provider);
     return {...current,nodes,parent:nodes.get(current.activeHead)};
   }
   async function review(proposal, historical=false, requireQuorum=false) {
     if(!exact(proposal,proposal?.item?.event?.kind==='recoverDevice'?'item,grant,manifest,recipientBindings,recoveryProof':'item,grant,manifest,recipientBindings'))throw Error('INVALID_REVOCATION');
-    const current=await authority(), parent=historical?current.nodes.get(proposal.item?.event?.parentHead):current.parent;
+    const set=proposal.manifest?.version===8;
+    const current=await authority(set), parent=historical?current.nodes.get(proposal.item?.event?.parentHead):current.parent;
     if(!parent || parent.head!==proposal.item?.event?.parentHead)throw Error('STALE_AUTHORITY');
-    const verified=await verifyRevocation({provider,parent,...proposal,requireQuorum});
+    const verified=set?await verifyDraftRotationGrant({provider,pin,parent,...proposal,nodes:current.nodes,
+      state:current.state,requireQuorum,publicReplay:historical||proposal.item.event.authorDeviceId!==deviceId}):
+      await verifyRevocation({provider,parent,...proposal,requireQuorum});
     const local=parent.devices.find(d=>d.active&&d.deviceId===deviceId&&d.adultId===adultId);
     const canApprove=!!local && !proposal.item.approvals.some(v=>v.adultId===adultId);
     const removal=proposal.item.event.kind==='removeAdult';
@@ -106,7 +118,7 @@ export function householdRevocation({
       if(explicit!==true||!Array.isArray(bindings)||bindings.length>127)throw Error('CONFIRMATION_REQUIRED');
       const adultRemoval=targetAdultId!==undefined;
       const a=await runtime.authorize();
-      const {parent,revision}=await authority();
+      const {parent,revision}=await authority(!!recovery);
       if(a.record.revision!==revision||a.record.acceptedParent!==parent.head)throw Error('STALE_AUTHORITY');
       let saved, draft, original, eventKind, target;
       if(recovery){
@@ -159,6 +171,19 @@ export function householdRevocation({
         generation:parent.generation,epochId:parent.epochId,proposalId:randomUUID(),kind:eventKind,authorDeviceId:deviceId,
         frozenAdultRoster:parent.roster,subject,nextPolicy:null};
       const item={event,authorSignature:await sign('event-signature',event),approvals:[]};
+      if(recovery){
+        const catalog=await openSelectedRecipeCatalog(runtime);
+        if(catalog.entries.length||runtime.authority.draftRotation||runtime.authority.installedSet){
+          const {manifest,manifestHash}=await prepareAdultRemovalDocumentSet({runtime,service,item,recovery:true,
+           allocateSeed:()=>({seedId:randomUUID(),peerId:freshPeer(peers)})});
+          const recipients=devices.map(d=>d.deviceId);
+          const grant={version:1,householdId:scope.id,parentHead:parent.head,eventHash:manifest.revocationEventHash,
+            newEpochId:subject.newEpochId,newGeneration:subject.newGeneration,documentId:subject.documentId,manifestHash,recipients,
+            packageRefs:recipients.map(()=>randomUUID()),contentClasses:['pantry','recipe','shopping'],disclosure:'current-state-only',signatures:[]};
+          const proposal={item,grant,manifest,recipientBindings,recoveryProof:null};
+          return {proposal,...await review(proposal)};
+        }
+      }
       const seedId=randomUUID(),seedPeerId=freshPeer(peers);
       const seed=draft?projectCurrentSeed({LoroDoc,source:draft.snapshot,seedId,peerId:seedPeerId,schemaVersion:4}):
         projectRemovalSeed({LoroDoc,source,seedId,peerId:seedPeerId});
@@ -189,7 +214,9 @@ export function householdRevocation({
       const approval={version:1,householdId:scope.id,eventHash:checked.eventHash,parentHead:event.parentHead,
         policyHash:event.policyHash,generation:event.generation,epochId:event.epochId,adultId,deviceId};
       const signature=await sign('approval-signature',approval);
-      const grantSignature=await sign('rotation-grant-signature',{grant:grantBody(proposal.grant),adultId,deviceId});
+      const grantSignature=proposal.manifest.version===8?await sign('draft-rotation-set-grant-vote-v1',{
+        grant:grantBody(proposal.grant),bindingsHash:await digest(provider,'draft-rotation-recipient-bindings-v1',proposal.recipientBindings),adultId,deviceId
+      }):await sign('rotation-grant-signature',{grant:grantBody(proposal.grant),adultId,deviceId});
       proposal.item.approvals.push({...approval,signature});
       proposal.grant.signatures.push({adultId,deviceId,signature:grantSignature});
       return {proposal,...await review(proposal)};

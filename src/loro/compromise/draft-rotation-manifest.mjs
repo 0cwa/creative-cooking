@@ -1,7 +1,7 @@
 import {isPolicyDocumentId,validateSuccessor} from '../authority/validator.mjs';
 import {isRecipeDocumentId,recipeDocumentId} from '../domain/recipe-document.mjs';
 import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
-import {checkDraftRotationSetEntries} from '../projection/current-document-set.mjs';
+import {checkDraftRotationSetEntries,requirePublicRecipeHistory} from '../projection/current-document-set.mjs';
 import {selectedSourceHash} from '../projection/selected-sources.mjs';
 import {prepareDraftRotationProjection} from './project-draft-rotation.mjs';
 import {exact} from './revocation.mjs';
@@ -10,23 +10,26 @@ const digestPattern=/^[0-9a-f]{64}$/;
 
 // This verifies signed proposal commitments only. It grants no authority to
 // replay, publish, install, or access keys for the proposed document set.
-export async function verifyDraftRotationManifest({provider,pin,parent,nodes,state,item,manifest}) {
+export async function verifyDraftRotationManifest({provider,pin,parent,nodes,state,item,manifest,publicReplay=false}) {
  ({parent,nodes,state,item,manifest}=structuredClone({parent,nodes,state,item,manifest}));
- if(!exact(item,'event,authorSignature,approvals') || item.event?.version!==2 || item.event.kind!=='revokeDevice') throw Error('INVALID_REVOCATION');
+ const recovery=item?.event?.kind==='recoverDevice';
+ const required=recovery?'RECOVERY_DISTRIBUTION_REQUIRED':'ROTATION_DISTRIBUTION_REQUIRED';
+ if(!exact(item,'event,authorSignature,approvals') || item.event?.version!==2 || (!recovery&&item.event.kind!=='revokeDevice')) throw Error('INVALID_REVOCATION');
  const event=item.event, subject=event.subject;
  const checked=await validateSuccessor(parent,event,item.authorSignature,item.approvals,provider);
- if(!['QUORUM_REQUIRED','ROTATION_DISTRIBUTION_REQUIRED'].includes(checked.reason)) throw Error(checked.reason??'INVALID_REVOCATION');
+ if(!['QUORUM_REQUIRED',required].includes(checked.reason)) throw Error(checked.reason??'INVALID_REVOCATION');
  if(event.authorDeviceId===subject.deviceId || !subject.devices.some(d=>d.deviceId===event.authorDeviceId) ||
-    subject.devices.some(d=>d.deviceId===subject.deviceId) || state.activeHead!==parent.head ||
-    manifest?.authorizationSnapshot!==await selectedSourceHash(provider,'authority-state',state)) throw Error('INVALID_REVOCATION');
- if(!exact(manifest,'version,rootPin,householdId,parentHead,authorizationSnapshot,revocationEventHash,newDocumentId,newEpochId,newGeneration,sourceSetHash,catalog,entries,draftBindingHash') ||
-    !digestPattern.test(manifest.draftBindingHash)) throw Error('INVALID_DOCUMENT_SET');
+    (!recovery&&subject.devices.some(d=>d.deviceId===subject.deviceId)) ||
+    (!publicReplay&&(state.activeHead!==parent.head || manifest?.authorizationSnapshot!==await selectedSourceHash(provider,'authority-state',state)))) throw Error('INVALID_REVOCATION');
+ if(!exact(manifest,'version,rootPin,householdId,parentHead,authorizationSnapshot,revocationEventHash,newDocumentId,newEpochId,newGeneration,sourceSetHash,catalog,entries'+(recovery?'':',draftBindingHash')) ||
+    (!recovery&&!digestPattern.test(manifest.draftBindingHash))) throw Error('INVALID_DOCUMENT_SET');
+ if(recovery&&!publicReplay)requirePublicRecipeHistory(state,new Set(manifest.entries?.slice(1).map(entry=>entry.recipeId)));
  if(isRecipeDocumentId(subject.documentId) || isPolicyDocumentId(subject.documentId) ||
     [...nodes.values()].some(n=>n.epochId===subject.newEpochId || n.runtime.documentId===subject.documentId)) throw Error('INVALID_DOCUMENT_SET');
  const {draftBindingHash,...ordered}=manifest;
  await checkDraftRotationSetEntries({pin,parent,item,eventHash:checked.eventHash,manifest:ordered,provider});
  return {eventHash:checked.eventHash,manifestHash:await selectedSourceHash(provider,'draft-rotation-set-manifest-v1',manifest),
-  approvals:checked.approvals,required:checked.required,complete:checked.reason==='ROTATION_DISTRIBUTION_REQUIRED'};
+  approvals:checked.approvals,required:checked.required,complete:checked.reason===required};
 }
 
 // Rebuild from the locally authenticated report and draft; only commitments

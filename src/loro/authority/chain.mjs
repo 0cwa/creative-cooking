@@ -26,13 +26,14 @@ export const policyId=(provider,policy)=>digest(provider,'policy',policy);
 export const snapshotId=(provider,state)=>digest(provider,'authority-state',state);
 
 /** Replay every signed event from a locally pinned, explicitly preaccepted genesis. */
-export async function verifyAuthority(state,pin,provider,{pendingOwnDeviceSet=null}={}) {
+export async function verifyAuthority(state,pin,provider,{pendingOwnDeviceSet=null,publicRotation=false}={}) {
  state=copy(state);
  if (!state || Array.isArray(state) || !['activeHead,events,root,selections,version','activeHead,agreements,events,root,selections,version'].includes(Object.keys(state).sort().join(',')) || state.version!==1 || !Array.isArray(state.events) || state.events.length>MAX_AUTHORITY_HISTORY || !Array.isArray(state.selections) || state.selections.length>MAX_AUTHORITY_HISTORY || typeof state.activeHead!=='string') throw Error('MALFORMED');
  if (!validParent(state.root) || state.root.devices.some(d=>!state.root.roster.includes(d.adultId)) || isPolicyDocumentId(state.root.runtime.documentId) || await authorityRootId(provider,state.root)!==pin || state.root.head!==pin || state.root.policyHash!==await policyId(provider,state.root.policy)) throw Error('INVALID_ROOT');
  // A root head is the digest of the root payload excluding its self-reference.
  const nodes=new Map([[pin,state.root]]);
  const policyParents=new Map(), legacyPolicyHeads=new Set(), seedSchemas=new Map(), wrappingHistory=new Map();
+ const selectedRotations=new Map();
  const wrappingFingerprints=new Map(), wrappingByHead=new Map([[pin,new Map()]]), pairingHeads=new Set(), pairingGuards=new Set();
  for(const item of state.events) {
   if (!item || Array.isArray(item) || !['approvals,authorSignature,event','admission,approvals,authorSignature,event','approvals,authorSignature,event,rotation','approvals,authorSignature,event,ownDevice'].includes(Object.keys(item).sort().join(','))) throw Error('MALFORMED');
@@ -75,7 +76,19 @@ export async function verifyAuthority(state,pin,provider,{pendingOwnDeviceSet=nu
   } else if((isRemoval(item.event.kind)||item.event.kind==='recoverDevice') && item.event.version===2 && ['ROTATION_DISTRIBUTION_REQUIRED','RECOVERY_DISTRIBUTION_REQUIRED'].includes(r.reason)) {
    const rotation=item.rotation,sub=item.event.subject;
    const product=rotation?.grant?.version===2, recovery=item.event.kind==='recoverDevice';
-   if(product){
+   const setRotation=rotation?.grant?.version===1&&rotation.manifest?.version===(recovery?8:7)&&item.event.kind!=='removeAdult';
+   if(setRotation){
+    if(!publicRotation)throw Error('INVALID_ROTATION');
+    if(Object.keys(rotation).sort().join(',')!==('grant,manifest,recipientBindings'+(recovery?',recoveryProof':'')))throw Error('INVALID_ROTATION');
+    const proposal={item:{event:item.event,authorSignature:item.authorSignature,approvals:item.approvals},...rotation};
+    const args={provider,pin,parent,nodes,state,wrappingHistory,...proposal};
+    const {verifyDraftRotationGrant}=await import('../compromise/draft-rotation-grant.mjs');
+    await verifyDraftRotationGrant({...args,publicReplay:true});
+    const {verifyRecoverySetProof}=await import('../compromise/draft-rotation-successor.mjs');
+    if(recovery)await verifyRecoverySetProof(args);
+    seedSchemas.set(r.eventHash,4);
+    selectedRotations.set(r.eventHash,item.event);
+   } else if(product){
     if(Object.keys(rotation).sort().join(',')!==('authorizationSnapshot,grant,localDeviceId,manifest,operationId,recipientBindings'+(recovery?',recoveryProof':''))||
        rotation.localDeviceId!==item.event.authorDeviceId||rotation.operationId!==item.event.proposalId||
        rotation.authorizationSnapshot!==rotation.manifest?.authorizationSnapshot)throw Error('INVALID_ROTATION');
@@ -177,7 +190,14 @@ export async function verifyAuthority(state,pin,provider,{pendingOwnDeviceSet=nu
  let active=pin;
  for (const [index, selection] of state.selections.entries()) {
   if (!selection || Array.isArray(selection) || Object.keys(selection).sort().join(',')!=='deviceId,from,index,signature,to' || selection.index!==index || selection.from!==active || !nodes.has(selection.to)) throw Error('INVALID_SELECTION');
-  const signer=nodes.get(active).devices.find(d=>d.deviceId===selection.deviceId && d.active);
+  let signer=nodes.get(active).devices.find(d=>d.deviceId===selection.deviceId && d.active);
+  const rotation=selectedRotations.get(selection.to);
+  if(rotation){
+   if(rotation.parentHead!==selection.from||!nodes.get(selection.to).runtime.acceptedRecipients.includes(selection.deviceId))throw Error('INVALID_SELECTION');
+   if(!signer&&rotation.kind==='recoverDevice'&&rotation.subject.deviceId===selection.deviceId){
+    signer=nodes.get(selection.to).devices.find(d=>d.active&&d.deviceId===selection.deviceId);
+   }
+  }
   const sig=unhex(selection.signature), payload={root:pin,householdId:state.root.householdId,from:selection.from,to:selection.to,deviceId:selection.deviceId,index};
   if (!signer || !sig || !await provider.verify(signer.signingKeyRef,domain('select-head',payload),sig)) throw Error('INVALID_SELECTION');
   active=selection.to;
