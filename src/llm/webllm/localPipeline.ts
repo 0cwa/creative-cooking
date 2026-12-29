@@ -215,7 +215,15 @@ export function parseLocalChefOutput(args: {
           ? record.options.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
           : [];
         if (prompt && options.length >= 2) {
-          question = questionFromToolArgs({ prompt, options }, nextId());
+          const candidate = questionFromToolArgs({ prompt, options }, nextId());
+          if (allergies.length > 0) {
+            const check = validateLocalChefTextAllergies([candidate.prompt, ...candidate.options].join('\n'), allergies);
+            if (!check.ok) {
+              allergyMatches.push(...check.matches);
+              return '';
+            }
+          }
+          question = candidate;
         }
       }
       return '';

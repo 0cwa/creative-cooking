@@ -3,6 +3,7 @@ import type { MLCEngineInterface } from '@mlc-ai/web-llm';
 const IDLE_EVICT_MS = 10 * 60 * 1000;
 
 let worker: Worker | null = null;
+let probeDevice: { destroy?: () => void } | null = null;
 let enginePromise: Promise<MLCEngineInterface> | null = null;
 let loadedModel: string | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -48,6 +49,8 @@ export function setWebLlmGenerating(busy: boolean): void {
 
 export function resetWebLlmEngine(): void {
   clearIdleTimer();
+  probeDevice?.destroy?.();
+  probeDevice = null;
   worker?.terminate();
   worker = null;
   enginePromise = null;
@@ -107,13 +110,18 @@ export async function ensureWebLlmEngine(
       void nav.gpu.requestAdapter()
         .then((adapter) => adapter?.requestDevice())
         .then((device) => {
-          if (!device?.lost) return;
+          if (!device) return;
+          if (worker !== nextWorker) {
+            device.destroy?.();
+            return;
+          }
+          probeDevice = device;
+          if (!device.lost) return;
           void device.lost.then((info) => {
-            if (worker === nextWorker && info?.reason !== 'destroyed') {
+            if (worker === nextWorker && probeDevice === device && info?.reason !== 'destroyed') {
               resetWebLlmEngine();
             }
           });
-          device.destroy?.();
         })
         .catch(() => {});
     }

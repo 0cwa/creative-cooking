@@ -218,6 +218,34 @@ test('runLocalChefSession buffers allergy-checked replies, revises once when uns
 
   assert.match(blocked.text, /blocked by deterministic allergy checks/i);
   assert.equal(proposals.length, 0);
+
+  // Case 3: Safe prose but allergen inside chef-question options -> triggers revision and drops unsafe question.
+  let questionCalls = 0;
+  const questionEngine = {
+    chat: {
+      completions: {
+        async create() {
+          questionCalls += 1;
+          return mockStream(
+            questionCalls === 1
+              ? ['Quick stir-fry?\n```chef-question\n{"prompt":"Pick a finish","options":["Melted butter","Olive oil"]}\n```']
+              : ['Quick stir-fry?\n```chef-question\n{"prompt":"Pick a finish","options":["Olive oil","Toasted sesame oil"]}\n```']
+          );
+        }
+      }
+    },
+    interruptGenerate() {}
+  };
+  const revisedQuestion = await runLocalChefSession({
+    model: 'test-model',
+    compiled,
+    allergies: ['dairy'],
+    ensureEngine: async () => questionEngine,
+    resetEngine: () => {},
+    isCached: async () => true
+  });
+  assert.equal(questionCalls, 2);
+  assert.deepEqual(revisedQuestion.question?.options, ['Olive oil', 'Toasted sesame oil']);
 });
 
 test('runLocalChefSession recovers once from WebGPU device loss or worker crash', async () => {
