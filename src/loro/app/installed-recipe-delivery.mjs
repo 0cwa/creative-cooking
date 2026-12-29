@@ -10,13 +10,13 @@ const encoder=new TextEncoder(),decoder=new TextDecoder('utf-8',{fatal:true,igno
 const keyRef=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
 const packageLimit=16384;
 
-function splitDelivery(bytes) {
+function splitDelivery(bytes,allowEmptyPackets=false) {
  const text=decoder.decode(bytes),record=JSON.parse(text);
  if(!record||!Object.hasOwn(record,'recipeDelivery'))return null;
  const {recipeDelivery,...inner}=record;
  const packets=recipeDelivery?.packets;
  if(recipeDelivery?.version!==1)throw Error('UNSUPPORTED_VERSION');
- if(bytes.length>MAX_OBJECT||!Array.isArray(packets)||!packets.length||packets.length>32||
+ if(bytes.length>MAX_OBJECT||!Array.isArray(packets)||(!allowEmptyPackets&&!packets.length)||packets.length>32||
     Object.keys(recipeDelivery).length!==2||
     packets.some(packet=>!Array.isArray(packet)||packet.length!==2||typeof packet[0]!=='string'||
       typeof packet[1]!=='string'||!packet[1].length||packet[1].length%2||
@@ -31,7 +31,7 @@ export function hasRecipeDelivery(bytes) {
  return record!=null&&Object.hasOwn(record,'recipeDelivery');
 }
 
-export function installedRecipeDelivery({sodium,keys,signing,wrapping,provider,pin,resolved,baselineContent,bindContent}) {
+export function installedRecipeDelivery({sodium,keys,signing,wrapping,provider,pin,resolved,baselineContent,bindContent,allowSingleDevice=false}) {
  const {scope}=resolved;
  const baseIds=new Set(resolved.members.map(member=>member.documentId));
  const hash=async(purpose,value)=>sodium.to_hex(await provider.hash(domain(purpose,value)));
@@ -64,8 +64,9 @@ export function installedRecipeDelivery({sodium,keys,signing,wrapping,provider,p
  });
  async function contexts(h,innerId,auth){
   const eligible=scope.acceptedRecipients;
+  const minEligible=allowSingleDevice?1:2;
   if(!childRoute(h)||!eligible.includes(h.authorDevice)||![2,3,4].includes(h.version))throw Error('INVALID_AUTHORITY');
-  if(eligible.length<2||eligible.length>33||eligible.some(id=>!scope.acceptedAuthors.includes(id)||
+  if(eligible.length<minEligible||eligible.length>33||eligible.some(id=>!scope.acceptedAuthors.includes(id)||
       !keyRef(auth.signingKeyRefs[id])||!keyRef(auth.wrappingKeyRefs?.[id]))||
       new Set(eligible.map(id=>auth.wrappingKeyRefs[id])).size!==eligible.length)throw Error('INVALID_AUTHORITY');
   const recipients=eligible.filter(id=>id!==h.authorDevice).sort();
@@ -82,7 +83,7 @@ export function installedRecipeDelivery({sodium,keys,signing,wrapping,provider,p
   })));
  }
  async function verifyDelivery(bytes,auth){
-  const split=splitDelivery(bytes);
+  const split=splitDelivery(bytes,allowSingleDevice);
   if(!split)throw Error('INVALID_PROOF');
   const {inner,header,packets}=split;
   const expected=await contexts(header,await candidateObjectId(provider,inner),auth);

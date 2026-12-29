@@ -61,9 +61,11 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
  if(!runtime || !(checkpoint instanceof Uint8Array) || checkpoint.length>MAX_BYTES || !dense(excludedEffectIds) || excludedEffectIds.length>LIMIT || !excludedEffectIds.every(x=>typeof x==='string'&&x) || new Set(excludedEffectIds).size!==excludedEffectIds.length) throw Error('MALFORMED_REPLAY');
  const {expectedAuthority,signingKeyRefs,pairedSeed}=await runtime.authorization();
  if(useDraftRotationSeed){
-  const selected=runtime.authority?.draftRotation?.resolved?.state?.events.at(-1);
+  const draft=runtime.authority?.draftRotation?.resolved;
+  const selected=draft?.state?.events.at(-1);
+  const isAdmitted=runtime.recipeId===null||(draft?.members??[]).some(m=>m.recipeId===runtime.recipeId);
   if(selected?.rotation?.manifest?.version!==7||selected.rotation.grant.eventHash!==runtime.scope.branchHead||
-     !pairedSeed||excludedEffectIds.length)throw Error('SOURCE_PROVENANCE_REQUIRED');
+     (isAdmitted&&!pairedSeed)||excludedEffectIds.length)throw Error('SOURCE_PROVENANCE_REQUIRED');
   verifyCheckpointHistory=true;
  }
  const scope=runtime.scope, outbound=required(await runtime.storage.listOutboundObjects(scope.scopeId)), inbox=required(await runtime.storage.listStagedInbox(scope.scopeId));
@@ -95,7 +97,7 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
   if(useDraftRotationSeed){
    // The retained log includes staged and other-generation objects. Only an
    // exact local commit or completed import can extend the signed v7 seed.
-   if(![2,3,4].includes(h.version)||command.data.recipeSource)throw Error('SOURCE_PROVENANCE_REQUIRED');
+   if(![2,3,4].includes(h.version))throw Error('SOURCE_PROVENANCE_REQUIRED');
    const source=required(await runtime.storage.readDisclosureSource(scope.scopeId,command.effectId));
    if(!source||source.documentId!==scope.documentId||source.checkpoint!==scope.branchHead||
       source.objectId!==object.id||source.commandId!==command.commandId||
@@ -115,7 +117,8 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
     const {createShoppingRecipeSourceVerifier}=await import('../disclosure/shopping-recipe-source.mjs');
     const service=disclosureService({storage:runtime.storage,scope:expectedAuthority.scope,rootPin:runtime.authority.rootPin,
      provider:runtime.authority.provider,deviceId:scope.authorDevice,
-     installedSet:runtime.authority.installedSet});
+     installedSet:runtime.authority.installedSet,
+     draftRotation:runtime.authority.draftRotation?{...runtime.authority.draftRotation.options,LoroDoc:runtime.LoroDoc}:undefined});
     verifyRecipeSource=createShoppingRecipeSourceVerifier({runtime,service,context:await service.authority()});
    }
    linked=await verifyRecipeSource(command,expectedAuthority);

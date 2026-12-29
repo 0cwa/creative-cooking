@@ -24,17 +24,16 @@ async function joinedSequences({name,storage,scope,pin,pins,provider,deviceId,op
   const found=await storage.householdRecipient.find(scope.id,operationId);if(!found.ok)throw Error('INVALID_ADMISSION');
   if(mode!=='open'){
    const current=await storage.readPairingAuthority(scope);
-   if(!current.ok||await discoverSelectedAdultRemoval(current.value,provider)||await discoverSelectedDraftRotation(current.value,provider))throw Error('INVALID_ADMISSION');
+   if(!current.ok||await discoverSelectedAdultRemoval(current.value,provider))throw Error('INVALID_ADMISSION');
+   const draft=await discoverSelectedDraftRotation(current.value,provider);
+   if(draft&&!(mode==='prepare'&&confirmedParent===current.value?.acceptedParent||mode==='finalize'&&draft.recoveredDeviceId===deviceId))throw Error('INVALID_ADMISSION');
   }
   const verified=mode==='prepare'&&found.value?null:
    await joinedHouseholdAuthority({storage,scope,pin,pins,provider,sodium,deviceId,operationId,confirmedParent,legacy:found.value,paired,allowActivatedPolicy:mode==='open',allowAdultRemoval:mode==='open',allowDraftRotation:mode==='open'});
   if(mode!=='prepare'&&!verified)throw Error('MISSING_ADMISSION');
   const draftRotation=verified && 'draftRotation' in verified && verified.draftRotation;
   const recovered=verified && 'recovered' in verified && verified.recovered;
-  if(mode==='open'&&recovered){
-   return {sequences:{reserve:()=>{throw Error('READ_ONLY_WORKSPACE');},close:()=>{}},...verified!};
-  }
-  const readOnly=!!(verified?.activatedPolicy||verified?.adultRemoval||draftRotation);
+  const readOnly=!!(verified?.activatedPolicy||verified?.adultRemoval||draftRotation&&!recovered);
   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
    const q=indexedDB.open(`${name}-joined`,1);
    q.onupgradeneeded=()=>{

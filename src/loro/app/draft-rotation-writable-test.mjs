@@ -20,8 +20,8 @@ export async function assertWritableDraftRotation({mountSponsor,mountRecipient,s
   const scope={kind:'household',id:runtime.scope.scopeId};
   const disclosure=disclosureService({storage:runtime.storage,scope,rootPin,provider,deviceId:runtime.scope.authorDevice,
    draftRotation:{...draftRotation.options,LoroDoc:runtime.LoroDoc}});
-  return {runtime,content:bindHouseholdContent({runtime,sequences,disclosure}),
-   files:cookingFiles({runtime,service:disclosure,recipeCatalogVersion:1,allowRecipeSources:false})};
+  return {runtime,content:bindHouseholdContent({runtime,sequences,disclosure,shoppingRecipeCopies:true}),
+   files:cookingFiles({runtime,service:disclosure,recipeCatalogVersion:1,allowRecipeSources:true})};
  };
  let sponsorSequence=20,recipientSequence=20;
  const sponsorSequences={reserve:async()=>++sponsorSequence},recipientSequences={reserve:async()=>++recipientSequence};
@@ -33,8 +33,8 @@ export async function assertWritableDraftRotation({mountSponsor,mountRecipient,s
  const staleContent=bindHouseholdContent({runtime:staleSponsor,disclosure:{},
   sequences:{reserve:async()=>assert.fail('stale writer allocated a sequence')}});
  const staleFiles=cookingFiles({runtime:staleSponsor,service:{}});
- assert.equal(sponsor.content.canCreateRecipe,false);
- assert.equal(sponsor.content.canLinkRecipeShopping,false);
+ assert.equal(sponsor.content.canCreateRecipe,!!sponsor.runtime.authority.recipeDelivery);
+ assert.equal(sponsor.content.canLinkRecipeShopping,true);
  const newItem={version:1,kind:'pantry-create',commandId:'stale-rotation-item',effectId:'stale-rotation-item',
   dependencyEffectIds:[],data:{itemId:'stale-item',name:'Stale item',preference:3,author:selected.authorDevice,at}};
  await assert.rejects(()=>staleContent.execute('stale-rotation-action',[newItem]),/INVALID_ROTATION/);
@@ -95,15 +95,32 @@ export async function assertWritableDraftRotation({mountSponsor,mountRecipient,s
  assert.equal(header.epochId,selected.epochId);
  assert.equal(header.documentGeneration,selected.documentGeneration);
  await sponsor.files.receive(rootUpdate);
- const beforeRejectedLink=must(await sponsor.runtime.storage.listOutboundObjects(scopeId));
- await assert.rejects(()=>sponsor.content.execute('rotated-recipe-link',[
-  {version:1,kind:'shopping-list-create',commandId:'rot-list',effectId:'rot-list',dependencyEffectIds:[],
-   data:{listId:'rot-list',cycleId:'rot-cycle',name:'Market',at}},
-  {version:1,kind:'shopping-item-create',commandId:'rot-link',effectId:'rot-link',dependencyEffectIds:['rot-list'],
-   data:{listId:'rot-list',cycleId:'rot-cycle',itemId:'rot-item',name:'Carrot',checked:false,recipeId,ingredientId:null,
-    displayQuantity:null,displayUnit:null,author:selected.authorDevice,at}}
- ]),/UNSUPPORTED_VERSION/);
- assert.deepEqual(must(await sponsor.runtime.storage.listOutboundObjects(scopeId)),beforeRejectedLink);
+ const {emptyShoppingState,createShoppingList,appendShoppingItems}=await import('../../domain/shopping.ts');
+ const beforeShopping=await sponsor.content.readCooking();
+ const targetRecipe=beforeShopping.recipes.find(r=>r.id===recipeId);
+ const targetIngredient=targetRecipe.ingredients[0];
+ const linkedList=createShoppingList(beforeShopping.shopping??emptyShoppingState(),{id:'rot-list',cycleId:'rot-cycle',name:'Market',at});
+ const linkedShopping=appendShoppingItems(linkedList,'rot-list',[{
+  id:'rot-item',name:targetIngredient.name,recipeId,ingredientId:targetIngredient.id,
+  displayQuantity:targetIngredient.amount||undefined,at
+ }]);
+ const beforeLinkIds=new Set((await sponsor.files.list()).map(x=>x.objectId));
+ await sponsor.content.saveShoppingCopy({actionId:'rotated-recipe-link',at,commands:null},beforeShopping,linkedShopping);
+ const newLinkedIds=(await sponsor.files.list()).map(x=>x.objectId).filter(id=>!beforeLinkIds.has(id));
+ assert.ok(newLinkedIds.length>=2);
+ const downloaded=await Promise.all(newLinkedIds.map(async objectId=>{
+  const bytes=await sponsor.files.download(objectId);
+  await assert.rejects(()=>removed.codec.openContent(bytes,signingKeyRefs));
+  return {objectId,bytes,seq:headerOf(bytes).deviceSequence};
+ }));
+ downloaded.sort((a,b)=>a.seq-b.seq);
+ for(const {bytes} of downloaded){
+  await recipient.files.receive(bytes);
+ }
+ for(const {content} of [sponsor,recipient]){
+  const afterLink=await content.readCooking();
+  assert.ok(afterLink.shopping.items.some(item=>item.id==='rot-item'&&item.recipeId===recipeId&&item.ingredientId===targetIngredient.id));
+ }
 
  sponsor=await mount(mountSponsor,sponsorSequences);
  recipient=await mount(mountRecipient,recipientSequences);

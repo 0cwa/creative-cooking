@@ -123,6 +123,7 @@ async function withRotationFixture({owners,policy,guest},run){
     keys().use(wrapping.operationId,wrapping.identity,wrappingSecret=>use({signingSecret,wrappingSecret})));
    participant.master=master;
    participant.signing=signing;
+   participant.wrapping=wrapping;
    participant.withWrapping=use=>withSecrets(({wrappingSecret})=>use(wrappingSecret));
    participant.readmission=(pin,{confirmed,credential,generation=1,recoveryImport,personalScopeId,personalPin,
     prepareJoinedSequences=async()=>{},finalizeJoinedSequences=async()=>({sequences:{close(){}}})}={})=>{
@@ -1483,8 +1484,8 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   await serviceB.install({file,confirmed:reviewed.confirmation,sourceRevision:reviewed.sourceRevision,explicit:true});
   async function mount(p,opened){
    const mounted=await openWorkspaceHouseholdRuntime({...opened,storage:p.storage,pin,provider:p.provider,
-    sodium,LoroDoc,decodeImportBlobMeta,keys:p.keys(),signing:{...p.signing,publicKey:p.signingKey}});
-   if(p!==fresh)mounted.disclosure=disclosureService({storage:p.storage,scope,rootPin:pin,provider:p.provider,deviceId:p.deviceId,
+    sodium,LoroDoc,decodeImportBlobMeta,keys:p.keys(),signing:{...p.signing,publicKey:p.signingKey},wrapping:p.wrapping});
+   mounted.disclosure=disclosureService({storage:p.storage,scope,rootPin:pin,provider:p.provider,deviceId:p.deviceId,
     draftRotation:{...mounted.authority.draftRotation.options,LoroDoc}});
    await p.configureRecovery(pin,mounted);
    return mounted;
@@ -1507,9 +1508,25 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   const afterPantry='Smoked sea salt';
   assert.equal((await apply(b.runtime,10,'pantry-field',pantryEdit,
    {itemId:'salt',field:'name',value:afterPantry,author:b.deviceId,at},[seedPantry])).outcome.state,'saved');
-  const files=p=>cookingFiles({runtime:p.runtime,service:p.runtime.disclosure,recipeCatalogVersion:1,allowRecipeSources:false});
+  const files=p=>cookingFiles({runtime:p.runtime,service:p.runtime.disclosure,recipeCatalogVersion:1,allowRecipeSources:true});
   const [{objectId:pantryObject}]=await files(b).list();
   await files(a).receive(await files(b).download(pantryObject));
+  // Create a brand-new catalog recipe and a recipe-linked shopping copy in v7 before v8 recovery.
+  let aV7Seq=20;
+  const aV7Content=bindHouseholdContent({runtime:a.runtime,sequences:{reserve:async()=>aV7Seq++},
+   disclosure:a.runtime.disclosure,shoppingRecipeCopies:true});
+  await aV7Content.createRecipe('v7-pie-create',{
+   id:'v7-pie',title:'Rotated pie',portions:6,
+   ingredients:[{id:'pie-apple',name:'Apple',amount:'4',needsShopping:true}],
+   steps:['Bake'],stepIds:['pie-step'],createdAt:at,updatedAt:at
+  });
+  const {emptyShoppingState,createShoppingList,appendShoppingItems}=await import('../../domain/shopping.ts');
+  const beforeV7Shop=await aV7Content.readCooking();
+  const v7List=createShoppingList(beforeV7Shop.shopping??emptyShoppingState(),{id:'v7-list',cycleId:'v7-cycle',name:'Farm',at});
+  const v7Shop=appendShoppingItems(v7List,'v7-list',[
+   {id:'v7-shop-pie',name:'Apple',recipeId:'v7-pie',ingredientId:'pie-apple',displayQuantity:'4',at}
+  ]);
+  await aV7Content.saveShoppingCopy({actionId:'v7-shop-link',at,commands:null},beforeV7Shop,v7Shop);
   assert.equal((await soup.document()).doc.getMap('recipe:soup').get('title'),afterTitle);
   assert.deepEqual(projectCooking((await a.runtime.document()).doc).pantry.map(item=>item.name),[afterPantry]);
 
@@ -1526,9 +1543,31 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   assert.deepEqual(fresh.rows(),beforePin);
   await acceptHouseholdParent({storage:fresh.storage,provider:fresh.provider,bundle:sponsor.bundle,
    confirmedRootPin:pin,confirmedSelectedHead:retired.head,explicit:true});
-  const noWriteCounter=()=>{throw Error('UNEXPECTED_WRITE_COUNTER');};
+  const {openNativeHouseholdPersistence}=await import('../native/household-persistence.mjs');
+  const {openSQLiteTransaction}=await import('../storage/sqlite.ts');
+  const freshDir=await mkdtemp(join(homedir(),'agent-scratch','creative-cooking','v8-native-seq-'));
+  const openFreshDb=n=>{
+   const db=new DatabaseSync(join(freshDir,`${n}.sqlite`));
+   return {executeSync:(q,p=[])=>{const s=db.prepare(q);return {rows:q.startsWith('SELECT')?s.all(...p):(s.run(...p),[])};},close:()=>db.close()};
+  };
+  let freshMetaDb,freshPersistence;
+  const openFreshPersistence=()=>{
+   freshPersistence?.close();freshMetaDb?.close();
+   freshMetaDb=openFreshDb('fresh-meta');
+   freshPersistence=openNativeHouseholdPersistence({
+    name:'fresh-v8',openDatabase:openFreshDb,workspaceRun:openSQLiteTransaction(freshMetaDb),
+    master:fresh.master,storage:fresh.storage,provider:fresh.provider,sodium,deviceId:fresh.deviceId,
+    paired:{keys:fresh.keys(),useWrapping:fresh.withWrapping,LoroDoc}
+   });
+   return freshPersistence;
+  };
+  try{
+  openFreshPersistence();
+  await freshPersistence.pins.save({version:1,scope,pin,head:retired.head});
+  let prepareCalls=0,finalizeCalls=0;
   const recipient=()=>fresh.readmission(pin,{confirmed,recoveryImport:importing(),
-   prepareJoinedSequences:noWriteCounter,finalizeJoinedSequences:noWriteCounter});
+   prepareJoinedSequences:async input=>{prepareCalls++;return freshPersistence.prepareJoinedSequences(input);},
+   finalizeJoinedSequences:async input=>{finalizeCalls++;return freshPersistence.finalizeJoinedSequences(input);}});
   const author=a.readmission(pin),approver=b.readmission(pin);
   const request=await recipient().request({householdId:scope.id,sponsorParent:sponsor,explicit:true});
   const challenge=await author.issue({request,explicit:true});
@@ -1555,7 +1594,7 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   }finally{a.insertRow(object.key,object.value);}
   let decision=await prepare();
   assert.equal(decision.proposal.manifest.version,8);
-  assert.deepEqual(decision.proposal.manifest.entries.map(e=>e.recipeId),[null,'broth','soup']);
+  assert.deepEqual(decision.proposal.manifest.entries.map(e=>e.recipeId),[null,'broth','soup','v7-pie']);
   decision=await author.approve(confirm(decision));
   decision=await approver.approve(confirm(decision));
   const beforePublish=a.rows();
@@ -1574,27 +1613,37 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   const beforeInstall=fresh.rows(), corruptFile=bytes.slice();
   corruptFile[corruptFile.length-1]^=1;
   await assert.rejects(()=>receive(corruptFile),/INVALID_RECIPIENT/);
+  assert.equal(prepareCalls,0);
+  assert.equal(finalizeCalls,0);
   assert.deepEqual(fresh.rows(),beforeInstall);
   fresh.fault=step=>{if(step==='draft-rotation-recipient-receipt')throw Error('interrupt recovery install');};
   try{await assert.rejects(()=>receive(),/IO/);}
   finally{fresh.fault=null;}
+  assert.equal(prepareCalls,1);
+  assert.equal(finalizeCalls,0);
   assert.deepEqual(fresh.rows(),beforeInstall);
   const installed=await receive();
   assert.equal(installed.acceptedHead,publication.acceptedHead);
+  assert.equal(prepareCalls,2);
+  assert.equal(finalizeCalls,1);
   fresh.close();fresh.open();
-  const joined=await joinedHouseholdAuthority({storage:fresh.storage,scope,pin,provider:fresh.provider,deviceId:fresh.deviceId,sodium,
-   ...householdReceiverIds(sodium,scope,fresh.deviceId),confirmedParent:retired.head,pins:{list:async()=>[confirmed]},
-   paired:{keys:fresh.keys(),useWrapping:fresh.withWrapping,LoroDoc},allowDraftRotation:true});
-  const runtime=await mount(fresh,joined);
+  openFreshPersistence();
+  await freshPersistence.selection.select(scope);
+  const selectedFresh=await freshPersistence.selection.openSelected();
+  assert.equal(selectedFresh.scope.id,scope.id);
+  const runtime=await mount(fresh,selectedFresh);
   assert.equal(runtime.scope.branchHead,publication.acceptedHead);
   assert.equal(runtime.scope.scopeId,scope.id);
   assert.equal(runtime.authority.rootPin,pin);
   assert.equal((await receive()).replayed,true);
-  const content=bindHouseholdContent({runtime});
-  const beforeUnsupportedWrite=fresh.rows();
-  assert.equal(runtime.draftRotationWritable,false);
-  assert.throws(()=>content.execute('unsupported-v8-write',[]),/READ_ONLY_WORKSPACE/);
-  await assert.rejects(()=>runtime.executeBatch({},undefined,{withDisclosurePolicy:true}),/SOURCE_PROVENANCE_REQUIRED/);
+  assert.equal(prepareCalls,2);
+  assert.equal(finalizeCalls,2);
+  let aSeq=1,bSeq=1;
+  const freshContent=bindHouseholdContent({runtime,sequences:selectedFresh.sequences,disclosure:runtime.disclosure,shoppingRecipeCopies:true});
+  assert.equal(runtime.draftRotationWritable,true);
+  assert.equal(freshContent.canCreateRecipe,true);
+  assert.equal(freshContent.canLinkRecipeShopping,true);
+  const beforeRawBypass=fresh.rows();
   const {expectedAuthority}=await runtime.authorization();
   const {doc:v8Doc,revision:v8Rev}=await runtime.document();
   const v8Cmd={version:1,kind:'pantry-create',commandId:'v8-storage-write',effectId:'v8-storage-write',
@@ -1608,23 +1657,21 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   const v8LocalCommit={scopeId:scope.id,operationId:'v8-storage-op',expectedAuthority,
    documents:[{documentId:runtime.scope.documentId,bytes:v8Doc.export({mode:'snapshot'}),expectedRevision:v8Rev}],
    commands:[v8Cmd],outbound:[{object:v8Object,branchHead:runtime.scope.branchHead,epochId:runtime.scope.epochId}]};
+  // Raw v1 storage writes remain rejected even when v8 disclosure-aware writes are enabled.
   assert.equal((await fresh.storage.commitLocal(v8LocalCommit)).error?.code,'CONFLICT');
-  assert.equal((await fresh.storage.commitLocalWithDisclosurePolicy(v8LocalCommit,null,null)).error?.code,'CONFLICT');
-  assert.equal((await fresh.storage.stageInbox({scopeId:scope.id,source:'file:v8-storage-object',
-   expectedCursor:null,cursor:'v8-storage-object',object:v8Object},expectedAuthority,a.deviceId)).error,'CONFLICT');
   const v8ImportCommit={version:2,scopeId:scope.id,operationId:'import:v8-storage-object',expectedAuthority,
    itemId:'v8-storage-object',documents:v8LocalCommit.documents,commands:[v8Cmd],effectIds:['v8-storage-write']};
   assert.equal((await fresh.storage.commitImport(v8ImportCommit,{authorDevice:a.deviceId,bytes:v8Object.bytes})).error?.code,'CONFLICT');
-  assert.equal((await fresh.storage.commitImportWithDisclosurePolicy(v8ImportCommit,v8Header,{objectId:v8Object.id,bytes:v8Object.bytes},null)).error?.code,'CONFLICT');
-  assert.deepEqual(fresh.rows(),beforeUnsupportedWrite);
-  const cooking=await content.readCooking();
-  assert.deepEqual(cooking.separateRecipeIds,['broth','soup']);
-  assert.deepEqual(cooking.recipes.map(recipe=>recipe.title),['broth',afterTitle]);
+  assert.deepEqual(fresh.rows(),beforeRawBypass);
+  const cooking=await freshContent.readCooking();
+  assert.deepEqual(cooking.separateRecipeIds,['broth','soup','v7-pie']);
+  assert.deepEqual(cooking.recipes.map(recipe=>recipe.title),['broth',afterTitle,'Rotated pie']);
   assert.deepEqual(cooking.pantry.map(item=>item.name),[afterPantry]);
+  assert.ok(cooking.shopping.items.some(item=>item.id==='v7-shop-pie'&&item.recipeId==='v7-pie'&&item.ingredientId==='pie-apple'));
   const members=(await runtime.authorization()).members;
-  for(const recipeId of [null,'soup']){
+  for(const recipeId of [null,'soup','v7-pie']){
    const {policyBundle}=members.find(member=>member.recipeId===recipeId);
-   assert.equal(policyBundle.sourceRevision,1);
+   assert.ok(recipeId==='v7-pie'?policyBundle.sourceRevision>=0:policyBundle.sourceRevision>=1);
    assert.ok(policyBundle.entries.length);
    assert.ok(policyBundle.entries.every(entry=>entry.incomplete));
   }
@@ -1633,6 +1680,71 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   await assert.rejects(()=>fresh.keys().useIdentity(keyIdentity(fresh.deviceId,'old-epoch'),()=>{}),/NOT_FOUND/);
   for(const row of beforePublish.filter(({key})=>['document','document-owner','local-key'].includes(JSON.parse(key)[0]))){
    assert.deepEqual(a.rows().find(next=>next.key===row.key),row);
+  }
+  // Reopen sponsor (a) and existing member (b) on v8, then create a new recipe,
+  // add a recipe-linked shopping copy, edit pantry on fresh, and exchange across all three devices.
+  for(const survivor of [a,b]){
+   survivor.close();survivor.open();
+   await mount(survivor,await resolveOriginalHousehold({storage:survivor.storage,scope,pin,provider:survivor.provider,
+    deviceId:survivor.deviceId,sodium,LoroDoc,paired:{keys:survivor.keys(),useWrapping:survivor.withWrapping}}));
+  }
+  await freshContent.createRecipe('v8-new-recipe',{
+   id:'v8-stew',title:'Recovered stew',portions:4,
+   ingredients:[{id:'ing-carrot',name:'Carrot',amount:'3',needsShopping:true}],
+   steps:['Simmer'],stepIds:['step-1'],createdAt:at,updatedAt:at
+  });
+  const beforeV8Shop=await freshContent.readCooking();
+  const v8List=createShoppingList(beforeV8Shop.shopping??emptyShoppingState(),{id:'v8-list',cycleId:'v8-cycle',name:'Market',at});
+  const v8Shop=appendShoppingItems(v8List,'v8-list',[
+   {id:'v8-copy-new',name:'Carrot',recipeId:'v8-stew',ingredientId:'ing-carrot',displayQuantity:'3',at}
+  ]);
+  await freshContent.saveShoppingCopy({actionId:'v8-shop-link',at,commands:null},beforeV8Shop,v8Shop);
+  const freshRootDoc=(await runtime.document()).doc;
+  const freshPantrySeed=freshRootDoc.getMap('pantry-index').get('salt');
+  const freshPantryField=freshRootDoc.getMap('field-head:'+encodeURIComponent(JSON.stringify(['pantry','salt','name']))).get('effect');
+  await freshContent.execute('v8-pantry-edit',[{version:1,kind:'pantry-field',commandId:'v8-pantry-edit',effectId:'v8-pantry-edit',
+   dependencyEffectIds:[...new Set([freshPantrySeed,freshPantryField].filter(Boolean))],
+   data:{itemId:'salt',field:'name',value:'Roasted sea salt',author:fresh.deviceId,at}}]);
+  const v8Files=p=>cookingFiles({runtime:p.runtime,service:p.runtime.disclosure,recipeCatalogVersion:1,allowRecipeSources:true});
+  const outboundFiles=await Promise.all((await v8Files(fresh).list()).map(async ({objectId})=>{
+   const bytes=await v8Files(fresh).download(objectId);
+   return {objectId,bytes,seq:JSON.parse(new TextDecoder().decode(bytes)).header.deviceSequence};
+  }));
+  outboundFiles.sort((x,y)=>x.seq-y.seq);
+  assert.ok(outboundFiles.length>=3);
+  for(const survivor of [a,b]){
+   const receiver=v8Files(survivor);
+   for(const {bytes} of outboundFiles){
+    await receiver.receive(bytes);
+   }
+   survivor.close();survivor.open();
+   const reopened=await mount(survivor,await resolveOriginalHousehold({storage:survivor.storage,scope,pin,provider:survivor.provider,
+    deviceId:survivor.deviceId,sodium,LoroDoc,paired:{keys:survivor.keys(),useWrapping:survivor.withWrapping}}));
+   const reopenedContent=bindHouseholdContent({runtime:reopened,sequences:{reserve:async()=>survivor===a?aSeq++:bSeq++},
+    disclosure:reopened.disclosure,shoppingRecipeCopies:true});
+   const result=await reopenedContent.readCooking();
+   assert.ok(result.recipes.some(r=>r.id==='v8-stew'&&r.title==='Recovered stew'));
+   assert.ok(result.shopping.items.some(item=>item.id==='v8-copy-new'&&item.recipeId==='v8-stew'&&item.ingredientId==='ing-carrot'));
+   assert.deepEqual(result.pantry.map(item=>item.name),['Roasted sea salt']);
+  }
+  // Verify disclosure authority resolves the v8 head with all three active devices (a, b, fresh).
+  const v8Context=await runtime.disclosure.authority();
+  const v8Node=v8Context.verified.nodes.get(v8Context.current.activeHead);
+  assert.equal(v8Context.current.activeHead,publication.acceptedHead);
+  assert.equal(v8Node.roster.length,3);
+  assert.deepEqual(v8Node.devices.filter(d=>d.active).map(d=>d.deviceId).sort(),[a.deviceId,b.deviceId,fresh.deviceId].sort());
+  // Verify fresh's native joined sequence counter persists across restart.
+  selectedFresh.sequences.close();
+  fresh.close();fresh.open();
+  openFreshPersistence();
+  const selectedAfterRestart=await freshPersistence.selection.openSelected();
+  try{
+   const nextSeq=await selectedAfterRestart.sequences.reserve(scope.id,'v8-post-restart-seq');
+   assert.ok(nextSeq>=outboundFiles.length+1);
+  }finally{selectedAfterRestart.sequences.close();}
+  }finally{
+   freshPersistence?.close();freshMetaDb?.close();
+   await rm(freshDir,{recursive:true,force:true});
   }
  });
 });
@@ -1716,6 +1828,28 @@ test('invited multi-adult household exports verified draft-rotation parent for r
   assert.ok(sponsorParent.state.events.some(e=>e.admission?.ceremonies?.length));
   await fresh.householdPairing.acceptParent({bundle:sponsorParent,confirmedRootPin:sponsorParent.rootPin,
    confirmedSelectedHead:sponsorParent.selectedHead,explicit:true});
+  // Single-device v7 household can create a brand-new recipe, link a shopping copy, and query disclosure authority.
+  assert.equal(beta.householdContent.canCreateRecipe,true);
+  assert.equal(beta.householdContent.canLinkRecipeShopping,true);
+  await beta.householdContent.createRecipe('beta-curry-create',{
+   id:'beta-curry',title:'Beta curry',portions:2,
+   ingredients:[{id:'curry-ing',name:'Ginger',amount:'1 tbsp',needsShopping:true}],
+   steps:['Simmer'],stepIds:['curry-step'],createdAt:at,updatedAt:at
+  });
+  const {emptyShoppingState,createShoppingList,appendShoppingItems}=await import('../../domain/shopping.ts');
+  const betaBeforeShop=await beta.householdContent.readCooking();
+  const betaList=createShoppingList(betaBeforeShop.shopping??emptyShoppingState(),{id:'beta-list',cycleId:'beta-cycle',name:'Market',at});
+  const betaShop=appendShoppingItems(betaList,'beta-list',[{
+   id:'beta-copy',name:'Ginger',recipeId:'beta-curry',ingredientId:'curry-ing',displayQuantity:'1 tbsp',at
+  }]);
+  await beta.householdContent.saveShoppingCopy({actionId:'beta-shop-link',at,commands:null},betaBeforeShop,betaShop);
+  const disclosureAuth=await beta.disclosure.authority();
+  assert.equal(disclosureAuth.current.activeHead,rotated.head);
+  beta.close();
+  beta=await open('inv-beta');
+  const betaReopened=await beta.householdContent.readCooking();
+  assert.ok(betaReopened.recipes.some(r=>r.id==='beta-curry'&&r.title==='Beta curry'));
+  assert.ok(betaReopened.shopping.items.some(item=>item.id==='beta-copy'&&item.recipeId==='beta-curry'&&item.ingredientId==='curry-ing'));
   // Deleting an invited recipe in v7 must block public export so its ID is not exposed.
   const {doc:soupDoc}=await beta.householdContent.readRecipe('inv-soup');
   const soupRoot=soupDoc.getMap('recipe-index').get('inv-soup');

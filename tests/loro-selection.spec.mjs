@@ -190,6 +190,7 @@ test('joined draft-rotated browser workspace reopens writable with retained byte
         draftRotationAccess: receiver.draftRotationAccess,
         canCreateRecipe: receiver.householdContent.canCreateRecipe,
         canLinkRecipeShopping: receiver.householdContent.canLinkRecipeShopping,
+        needsDisclosureRenewalBefore: receiver.needsDisclosureRenewal,
         initialOutbound: (await receiver.cookingFiles.list()).length,
       };
       const rotatedScope = receiver.household.scope;
@@ -197,21 +198,44 @@ test('joined draft-rotated browser workspace reopens writable with retained byte
       const [{objectId}] = await receiver.cookingFiles.list();
       const firstWire = await receiver.cookingFiles.download(objectId);
       const firstHeader = headerOf(firstWire);
+      await receiver.householdContent.createRecipe('v7-browser-curry', {
+        id: 'v7-browser-curry', title: 'Browser curry', portions: 2,
+        ingredients: [{id: 'ing-ginger', name: 'Ginger', amount: '1 thumb', needsShopping: true}],
+        steps: ['Simmer'], stepIds: ['step-1'], createdAt: at, updatedAt: at
+      });
+      const beforeShop = await receiver.householdContent.readCooking();
+      const baseShop = beforeShop.shopping ?? {lists: [], cycles: [], items: [], purchases: []};
+      const nextShop = {
+        ...baseShop,
+        lists: [...baseShop.lists, {id: 'v7-list', name: 'Market', currentCycleId: 'v7-cycle', createdAt: at, updatedAt: at}],
+        cycles: [...baseShop.cycles, {id: 'v7-cycle', listId: 'v7-list', startedAt: at}],
+        items: [...baseShop.items, {
+          id: 'v7-shop-ginger', listId: 'v7-list', name: 'Ginger',
+          recipeId: 'v7-browser-curry', ingredientId: 'ing-ginger', displayQuantity: '1 thumb',
+          purchaseCycleId: 'v7-cycle', checked: false, createdAt: at, updatedAt: at
+        }],
+      };
+      await receiver.householdContent.saveShoppingCopy({actionId: 'v7-shop-link', at, commands: null}, beforeShop, nextShop);
+      const disclosureAuthority = await receiver.disclosure.authority();
       receiver.close(); receiver = null;
 
       receiver = await openLocalWorkspace(receiverName);
       const reopenedWire = await receiver.cookingFiles.download(objectId);
       const bytesMatch = firstWire.length === reopenedWire.length && firstWire.every((b, i) => b === reopenedWire[i]);
       const cooking = await receiver.householdContent.readCooking();
+      const beforeSageIds = new Set((await receiver.cookingFiles.list()).map(row => row.objectId));
       await receiver.householdContent.execute('post-rotation-sage', pantryCmd('post-rotation-sage', 'Post-rotation sage', receiver.deviceId));
       const secondList = await receiver.cookingFiles.list();
-      const secondId = secondList.find(row => row.objectId !== objectId)?.objectId;
+      const secondId = secondList.find(row => !beforeSageIds.has(row.objectId))?.objectId;
       const secondHeader = headerOf(await receiver.cookingFiles.download(secondId));
       return {
         ...firstOpen,
+        disclosureHeadMatches: disclosureAuthority.current.activeHead === rotatedScope.branchHead,
         sameHead: receiver.household.scope.branchHead === rotatedScope.branchHead,
         bytesMatch,
         hasThyme: cooking.pantry.some(row => row.id === 'post-rotation-thyme'),
+        hasBrowserCurry: cooking.recipes.some(row => row.id === 'v7-browser-curry' && row.title === 'Browser curry'),
+        hasLinkedGinger: cooking.shopping.items.some(row => row.id === 'v7-shop-ginger' && row.recipeId === 'v7-browser-curry'),
         firstSeq: firstHeader.deviceSequence,
         secondSeq: secondHeader.deviceSequence,
         generation: firstHeader.documentGeneration,
@@ -228,14 +252,18 @@ test('joined draft-rotated browser workspace reopens writable with retained byte
     readOnly: false,
     pairingReadOnly: true,
     draftRotationAccess: 'sponsor',
-    canCreateRecipe: false,
-    canLinkRecipeShopping: false,
+    canCreateRecipe: true,
+    canLinkRecipeShopping: true,
+    needsDisclosureRenewalBefore: true,
+    disclosureHeadMatches: true,
     initialOutbound: 0,
     sameHead: true,
     bytesMatch: true,
     hasThyme: true,
+    hasBrowserCurry: true,
+    hasLinkedGinger: true,
     firstSeq: 2,
-    secondSeq: 3,
+    secondSeq: 7,
     generation: 3,
   });
 });

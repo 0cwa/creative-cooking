@@ -36,7 +36,18 @@ async function verifiedDocumentSetSeed(runtime,context,publication,policySeed) {
 /** A v2 seed is usable for disclosure only after the selected pinned admission,
  * signed manifest, exact snapshot and accepted policy artifacts all verify. */
 export async function verifiedSeedSources({runtime,service,context}) {
- const s=runtime.scope,found=must(await runtime.storage.readProjectionPolicySeed(context.resolved.expectedAuthority,s.documentId));if(!found)throw Error('SOURCE_PROVENANCE_REQUIRED');
+ const s=runtime.scope;
+ if(runtime.authority?.draftRotation){
+  const member=context.resolved.members?.find(entry=>entry.documentId===s.documentId);
+  if(!member||!(member.seed?.snapshot instanceof Uint8Array)||!member.policyBundle)throw Error('SOURCE_PROVENANCE_REQUIRED');
+  for(const entry of member.policyBundle.entries){
+   for(const policyHash of entry.policyHashes)await service.validateStored(policyHash,context);
+  }
+  const seedDoc=new runtime.LoroDoc();
+  seedDoc.import(member.seed.snapshot);
+  return {entries:new Map(member.policyBundle.entries.map(e=>[e.effectId,e.policyHashes])),seedDoc,sourceMapping:'signed-attestation-only'};
+ }
+ const found=must(await runtime.storage.readProjectionPolicySeed(context.resolved.expectedAuthority,s.documentId));if(!found)throw Error('SOURCE_PROVENANCE_REQUIRED');
  const {publication,policySeed}=found,state=context.current.state,head=publication.nextAuthority?.acceptedParent;
  if(publication.documentSet)return verifiedDocumentSetSeed(runtime,context,publication,policySeed);
  const origin=policyBranchAncestors(context.verified,context.current.activeHead).find(node=>node.head===head),documentId=origin?.runtime.documentId;

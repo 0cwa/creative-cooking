@@ -1680,8 +1680,9 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
   private async publishRecipe(tx:Tx,publication:RecipePublication|undefined,c:LocalCommit|ImportCommit,objectId:string,envelope:any) {
     const head=c.expectedAuthority.record?.acceptedParent;
     const installed=head&&await tx.get(key('projection-document-set',c.scopeId,head));
+    const rotated=head?await this.draftRotationRecord(tx,c.scopeId,head):null;
     if(!publication){
-      if(envelope.recipeDelivery!==undefined||installed&&c.commands.some(command=>command.kind==='recipe-create'))conflict();
+      if(envelope.recipeDelivery!==undefined||(installed||rotated)&&c.commands.some(command=>command.kind==='recipe-create'))conflict();
       return;
     }
     const {binding,recipeId,sourceRevision,installedKey}=publication;
@@ -1696,26 +1697,58 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     const slot=key('recipe-catalog',c.scopeId,binding.branchHead,recipeId);
     if (await tx.get(slot)!==undefined) conflict();
     if (installed) {
-      const projected=await tx.get(key('projection-document',c.scopeId,binding.sourceDocumentId));
-      if(!installedKey||recipeDelivery?.version!==1||!isRecipeDocumentId(child.documentId)||
-         projected?.operationId!==installed.operationId||projected?.generation!==binding.documentGeneration||
-         installed.catalog.some((entry:any)=>entry.recipeId===recipeId||entry.documentId===child.documentId||
-           entry.documentId===binding.sourceDocumentId))return conflict();
-      const {record,catalog}=installedKey,{identity}=record;
-      if(identity.scope.kind!=='household'||identity.scope.id!==c.scopeId||identity.purpose!=='data'||
-         !denseArray(recipeDelivery.packets,(packet:any)=>Array.isArray(packet)&&packet.length===2&&validId(packet[0]))||
-         !recipeDelivery.packets.length||recipeDelivery.packets.length>32||
-         ('outbound' in c ? identity.deviceId!==header.authorDevice :
-            !recipeDelivery.packets.some((packet:any)=>packet[0]===identity.deviceId)))return conflict();
-      await this.requireIncomingAuthor(tx,c.scopeId,identity.deviceId);
-      if('outbound' in c){
-        for(const [deviceId] of recipeDelivery.packets)await this.requireIncomingAuthor(tx,c.scopeId,deviceId);
+      if (rotated) {
+        if (!installedKey||recipeDelivery?.version!==1||!isRecipeDocumentId(child.documentId)||
+            rotated.manifest.newGeneration!==binding.documentGeneration||
+            rotated.manifest.newEpochId!==binding.epochId||
+            rotated.manifest.entries?.[0]?.documentId!==binding.sourceDocumentId||
+            installed.catalog.some((entry:any)=>entry.recipeId===recipeId||entry.documentId===child.documentId||
+              entry.documentId===binding.sourceDocumentId)) return conflict();
+        const recipients=rotated.body?.grant?.recipients;
+        if (!denseArray(recipients,validId)||!recipients.length||recipients.length>33) return conflict();
+        const {record,catalog}=installedKey,{identity}=record;
+        if (identity.scope.kind!=='household'||identity.scope.id!==c.scopeId||identity.purpose!=='data'||
+            !denseArray(recipeDelivery.packets,(packet:any)=>Array.isArray(packet)&&packet.length===2&&validId(packet[0]))||
+            recipeDelivery.packets.length>32||
+            ('outbound' in c
+              ? identity.deviceId!==header.authorDevice||recipeDelivery.packets.length!==recipients.length-1
+              : !recipeDelivery.packets.length||!recipeDelivery.packets.some((packet:any)=>packet[0]===identity.deviceId))) return conflict();
+        await this.requireIncomingAuthor(tx,c.scopeId,identity.deviceId);
+        if ('outbound' in c) {
+          const seen=new Set<string>([identity.deviceId]);
+          for (const [deviceId] of recipeDelivery.packets) {
+            if (seen.has(deviceId)||!recipients.includes(deviceId)) return conflict();
+            seen.add(deviceId);
+            await this.requireIncomingAuthor(tx,c.scopeId,deviceId);
+          }
+        }
+        for (const documentId of [binding.sourceDocumentId,...installed.catalog.map((entry:any)=>entry.documentId)]) {
+          await this.requireUnusedProjectionIdentity(tx,c.scopeId,{...command,documentId});
+        }
+        if ((await installLocalKey(tx,record,catalog)).replayed) conflict();
+        this.fault?.('recipe-key');
+      } else {
+        const projected=await tx.get(key('projection-document',c.scopeId,binding.sourceDocumentId));
+        if(!installedKey||recipeDelivery?.version!==1||!isRecipeDocumentId(child.documentId)||
+           projected?.operationId!==installed.operationId||projected?.generation!==binding.documentGeneration||
+           installed.catalog.some((entry:any)=>entry.recipeId===recipeId||entry.documentId===child.documentId||
+             entry.documentId===binding.sourceDocumentId))return conflict();
+        const {record,catalog}=installedKey,{identity}=record;
+        if(identity.scope.kind!=='household'||identity.scope.id!==c.scopeId||identity.purpose!=='data'||
+           !denseArray(recipeDelivery.packets,(packet:any)=>Array.isArray(packet)&&packet.length===2&&validId(packet[0]))||
+           !recipeDelivery.packets.length||recipeDelivery.packets.length>32||
+           ('outbound' in c ? identity.deviceId!==header.authorDevice :
+              !recipeDelivery.packets.some((packet:any)=>packet[0]===identity.deviceId)))return conflict();
+        await this.requireIncomingAuthor(tx,c.scopeId,identity.deviceId);
+        if('outbound' in c){
+          for(const [deviceId] of recipeDelivery.packets)await this.requireIncomingAuthor(tx,c.scopeId,deviceId);
+        }
+        for(const documentId of [binding.sourceDocumentId,...installed.catalog.map((entry:any)=>entry.documentId)]){
+          await this.requireUnusedProjectionIdentity(tx,c.scopeId,{...command,documentId});
+        }
+        if((await installLocalKey(tx,record,catalog)).replayed)conflict();
+        this.fault?.('recipe-key');
       }
-      for(const documentId of [binding.sourceDocumentId,...installed.catalog.map((entry:any)=>entry.documentId)]){
-        await this.requireUnusedProjectionIdentity(tx,c.scopeId,{...command,documentId});
-      }
-      if((await installLocalKey(tx,record,catalog)).replayed)conflict();
-      this.fault?.('recipe-key');
     }else if(installedKey||recipeDelivery!==undefined)conflict();
     await tx.put(slot,{binding,recipeId,sourceRevision,documentId:child.documentId,effectId:command.effectId,objectId});
     this.fault?.('recipe-catalog');
@@ -1733,10 +1766,15 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
   async checkRecipeDeliveryRecipients(expected:AuthorityExpectation,devices:string[]) {
     expected=snapshot(expected);devices=snapshot(devices);
     if(expected?.scope?.kind!=='household'||!expected.record||
-       !denseArray(devices,validId)||devices.length<2||devices.length>33||new Set(devices).size!==devices.length)return fail('MALFORMED');
+       !denseArray(devices,validId)||devices.length<1||devices.length>33||new Set(devices).size!==devices.length)return fail('MALFORMED');
     try{
       return await this.run(false,async tx=>{
         await this.requireAuthority(tx,expected);
+        if(devices.length<2){
+          const head=expected.record?.acceptedParent;
+          const rotated=head?await this.draftRotationRecord(tx,expected.scope.id,head):null;
+          if(!rotated||rotated.body?.grant?.recipients?.length!==1)return fail('MALFORMED');
+        }
         for(const device of devices)await this.requireIncomingAuthor(tx,expected.scope.id,device);
         return {ok:true as const,value:undefined};
       });
@@ -1958,27 +1996,33 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     if(!root||root.expectedRevision!==receipt.rootRevision)return conflict();
     const row=await tx.get(key('recipe-catalog',c.scopeId,binding.branchHead,recipeId));
     const installed=await tx.get(key('projection-document-set',c.scopeId,binding.branchHead));
+    const rotated=await this.draftRotationRecord(tx,c.scopeId,binding.branchHead);
     const admitted=installed?.catalog.find((entry:any)=>entry.recipeId===recipeId);
     let signedMember;
     if(installed){
-      const stored=await tx.get(key('projection-manifest',c.scopeId,installed.manifestId));
       const authority=await tx.get(key('pairing-authority','household',c.scopeId));
       const decoder=new TextDecoder('utf-8',{fatal:true});
       let manifest,state;
       try{
-        manifest=JSON.parse(decoder.decode(stored));
         state=JSON.parse(decoder.decode(authority.authorityState));
+        manifest=rotated?rotated.manifest:JSON.parse(decoder.decode(await tx.get(key('projection-manifest',c.scopeId,installed.manifestId))));
       }catch{return corrupt()}
-      if(manifest.version!==5||manifest.householdId!==c.scopeId||manifest.newEpochId!==binding.epochId||
-        manifest.newGeneration!==binding.documentGeneration||manifest.entries?.[0]?.documentId!==binding.sourceDocumentId||
+      if((rotated?manifest.version!==rotated.version:manifest.version!==5)||manifest.householdId!==c.scopeId||
+        manifest.newEpochId!==binding.epochId||manifest.newGeneration!==binding.documentGeneration||
+        manifest.entries?.[0]?.documentId!==binding.sourceDocumentId||
         binding.rootPin!==state.root?.head)return conflict();
       signedMember=manifest.entries.find((entry:any)=>entry.recipeId===recipeId);
       if(signedMember?.documentId!==admitted?.documentId)return conflict();
     }
+    const rotatedMember=rotated&&admitted?await this.draftRotationSeed(tx,c.scopeId,documentId):null;
     if(admitted){
-      const member=await tx.get(key('projection-document',c.scopeId,documentId));
-      if(row||receipt.creationObjectId!==undefined||admitted.documentId!==documentId||
-        member?.operationId!==installed.operationId||member?.generation!==binding.documentGeneration)return conflict();
+      if(rotated){
+        if(row||receipt.creationObjectId!==undefined||admitted.documentId!==documentId||!rotatedMember)return conflict();
+      }else{
+        const member=await tx.get(key('projection-document',c.scopeId,documentId));
+        if(row||receipt.creationObjectId!==undefined||admitted.documentId!==documentId||
+          member?.operationId!==installed.operationId||member?.generation!==binding.documentGeneration)return conflict();
+      }
     }else if(!row||row.recipeId!==recipeId||row.documentId!==documentId||row.objectId!==receipt.creationObjectId||
        !sameRecord(row.binding,binding))return conflict();
     const child=await this.checkoutDocument(tx,c.scopeId,{head:binding.branchHead,documentId});
@@ -1991,14 +2035,22 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       const {effectId}=effect;
       if(verified.has(effectId))return conflict();
       if('seedId' in effect){
-        const sidecar=await tx.get(key('projection-policy-seed',c.scopeId,documentId));
-        const mapping=sidecar?.bundle?.entries?.find((entry:any)=>entry.effectId===effectId);
-        if(signedMember?.seedId!==effect.seedId||
-          await tx.get(key('projection-seed-effect',c.scopeId,documentId,effectId))!==effect.seedId||
-          sidecar?.bundleHash!==signedMember.policyBundleHash||
-          sidecar?.bundle?.scopeId!==c.scopeId||sidecar.bundle.seedId!==effect.seedId||
-          !denseArray(mapping?.policyHashes,validId))return conflict();
-        verified.set(effectId,{policyHashes:mapping.policyHashes,incomplete:true});
+        if(rotated){
+          const mapping=rotatedMember?.entries.find(entry=>entry.effectId===effectId);
+          if(signedMember?.seedId!==effect.seedId||rotatedMember?.seedId!==effect.seedId||
+            !rotatedMember.identities.some(identity=>identity.effectId===effectId)||
+            !denseArray(mapping?.policyHashes,validId))return conflict();
+          verified.set(effectId,{policyHashes:mapping.policyHashes,incomplete:true});
+        }else{
+          const sidecar=await tx.get(key('projection-policy-seed',c.scopeId,documentId));
+          const mapping=sidecar?.bundle?.entries?.find((entry:any)=>entry.effectId===effectId);
+          if(signedMember?.seedId!==effect.seedId||
+            await tx.get(key('projection-seed-effect',c.scopeId,documentId,effectId))!==effect.seedId||
+            sidecar?.bundleHash!==signedMember.policyBundleHash||
+            sidecar?.bundle?.scopeId!==c.scopeId||sidecar.bundle.seedId!==effect.seedId||
+            !denseArray(mapping?.policyHashes,validId))return conflict();
+          verified.set(effectId,{policyHashes:mapping.policyHashes,incomplete:true});
+        }
       }else{
         const source=await this.validatedDisclosureSource(tx,c.scopeId,effectId);
         if(!source||source.documentId!==documentId||source.objectId!==effect.objectId||source.checkpoint!==binding.branchHead)return conflict();
@@ -2033,9 +2085,6 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     }
   }
   private async local(tx: Tx, c: LocalCommit, inputKey: string, linked?:Map<string,ReadonlySet<string>>) {
-    const head=c.expectedAuthority.record?.acceptedParent;
-    if(head&&await this.draftRotationManifestVersion(tx,c.scopeId,head)===8)conflict();
-    for(const doc of c.documents)if((await this.draftRotationSeed(tx,c.scopeId,doc.documentId))?.version===8)conflict();
     await this.identities(tx,c);
     await this.requireDependencies(tx,c.scopeId,c.commands,linked);
     const outcome = await this.documents(tx,c.scopeId,c.documents,c.expectedAuthority.record?.acceptedParent ?? null);
@@ -2114,7 +2163,7 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       return {ok:true as const,value};
     });}catch(error){return fail(mapError(error));}
   }
-  private async draftRotationManifestVersion(tx:Tx,scope:string,head:string):Promise<7|8|null> {
+  private async draftRotationRecord(tx:Tx,scope:string,head:string) {
     const catalog=await tx.get(key('projection-document-set',scope,head));
     if(!catalog)return null;
     const {operationId}=catalog;
@@ -2126,36 +2175,30 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     try {
       const proof=publication?.proof??recipient!.publisherProof;
       const [,purpose,data]=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(proof));
-      const version=data?.body?.manifest?.version;
+      const manifest=data?.body?.manifest;
+      const version=manifest?.version;
       if(purpose!=='draft-rotation-publication-v1'||![7,8].includes(version))return corrupt();
-      return version as 7|8;
+      return {version:version as 7|8,saved,catalog,manifest,body:data.body};
     } catch {return corrupt();}
+  }
+  private async draftRotationManifestVersion(tx:Tx,scope:string,head:string):Promise<7|8|null> {
+    return (await this.draftRotationRecord(tx,scope,head))?.version??null;
   }
   /** Cooking commits recheck dependencies against the same immutable publisher
    * proof that the runtime authenticated before preparing the command. */
   private async draftRotationSeed(tx:Tx,scope:string,documentId:string) {
     const head=await tx.get(key('document-owner',scope,documentId));
     if(!head)return null;
-    const version=await this.draftRotationManifestVersion(tx,scope,head);
-    if(version===null)return null;
-    const catalog=await tx.get(key('projection-document-set',scope,head));
-    const {operationId}=catalog;
-    const publication:AdultRemovalPublication|undefined=await tx.get(key('draft-rotation-publication',scope,operationId));
-    const recipient:AdultRemovalRecipient|undefined=await tx.get(key('draft-rotation-recipient',scope,operationId));
-    const saved=publication??recipient!;
-    const index=saved.documents.findIndex(document=>document.documentId===documentId);
-    let document:any;
-    try {
-      const proof=publication?.proof??recipient!.publisherProof;
-      const [,purpose,data]=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(proof));
-      if(purpose!=='draft-rotation-publication-v1')return corrupt();
-      document=data.body.documents[index];
-    } catch {return corrupt();}
-    if(document?.documentId!==documentId||
+    const rotated=await this.draftRotationRecord(tx,scope,head);
+    if(!rotated)return null;
+    const index=rotated.saved.documents.findIndex(document=>document.documentId===documentId);
+    const document=rotated.body?.documents?.[index];
+    if(document?.documentId!==documentId||!validId(document.seed?.seedId)||
       !denseArray(document.seed?.identities,identity=>validId(identity?.commandId)&&validId(identity?.effectId))||
       !(document.policyBundle===null||denseArray(document.policyBundle?.entries,
         entry=>validId(entry?.effectId)&&denseArray(entry?.policyHashes,validId))))return corrupt();
-    return {version,identities:document.seed.identities as {commandId:string;effectId:string}[],
+    return {version:rotated.version,seedId:document.seed.seedId as string,
+      identities:document.seed.identities as {commandId:string;effectId:string}[],
       entries:(document.policyBundle?.entries??[]) as {effectId:string;policyHashes:string[]}[]};
   }
   private async disclosureDependency(tx:Tx,scope:string,documentId:string,effectId:string,visiting=new Set<string>()):Promise<{policyHashes:string[],incomplete:boolean}>{
@@ -2479,8 +2522,6 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     expectedAuthority=snapshot(expectedAuthority);
     try { return await this.run(true,async tx => {
       if(expectedAuthority)await this.requireAuthority(tx,expectedAuthority);
-      const stageHead=expectedAuthority?.record?.acceptedParent??(await tx.get(key('pairing-authority','household',item.scopeId)))?.acceptedParent;
-      if(stageHead&&await this.draftRotationManifestVersion(tx,item.scopeId,stageHead)===8)conflict();
       const cursorKey = key('cursor',item.scopeId,item.source), itemKey = key('inbox',item.scopeId,item.object.id);
       const cursor = await tx.get(cursorKey), old = await tx.get(itemKey);
       if (authorDevice !== undefined) {
@@ -2501,8 +2542,6 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     try{return await this.run(true,async tx=>{const scope=c.scopeId,head=c.expectedAuthority.record?.acceptedParent,command=c.commands[0],inbox=await tx.get(key('inbox',scope,c.itemId));if(!inbox||!sameBytes(inbox.bytes,verified.bytes))conflict();let staged:any;try{staged=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(inbox.bytes))}catch{conflict()}if(JSON.stringify(staged.header)!==JSON.stringify(header))conflict();if(header.scopeId!==scope||header.documentId!==command.documentId||header.branchHead!==head||JSON.stringify(header.semanticEffectIds)!==JSON.stringify([command.effectId])||JSON.stringify(header.sourceEffectIds)!==JSON.stringify([...command.dependencyEffectIds].sort()))conflict();
       const op=key('import',scope,c.operationId),old=await tx.get(op);if(old){if(old.inputKey!==k.value||!old.outcome)conflict();await this.completedImport(tx,c,k.value);const prior=await this.validatedDisclosureSource(tx,scope,command.effectId);if(!prior||prior.commandId!==command.commandId||prior.objectId!==verified.objectId||!sameBytes(prior.envelope,verified.bytes)||JSON.stringify(prior.policyHashes)!==JSON.stringify(header.disclosurePolicyHashes))conflict();validateOutcome(old.outcome,c.documents);return {ok:true as const,value:{outcome:old.outcome,replayed:true}}}
       await this.requireAuthority(tx,c.expectedAuthority);
-      if(head&&await this.draftRotationManifestVersion(tx,scope,head)===8)conflict();
-      for(const doc of c.documents)if((await this.draftRotationSeed(tx,scope,doc.documentId))?.version===8)conflict();
       await this.requireIncomingAuthor(tx,scope,header.authorDevice);if(await tx.get(key('applied',scope,c.itemId))!==undefined)conflict();if(((await tx.get(key('disclosure-active',scope)))??null)!==expectedActiveHash)conflict();if((header.version===2||header.version===4&&!header.disclosureIncomplete)&&expectedActiveHash!==header.disclosurePolicyHash)conflict();if(expectedActiveHash!==null){const activePolicy=await tx.get(key('disclosure-policy',scope,expectedActiveHash));if(!activePolicy||activePolicy.policyHash!==expectedActiveHash||activePolicy.policy?.scope?.id!==scope||((header.version===2||header.version===4&&!header.disclosureIncomplete)&&activePolicy.policy?.checkpoint!==head))conflict()}
       const receipts=new Map(recipeSources.map(source=>[source.consumerEffectId,source]));
       if(receipts.size!==recipeSources.length)conflict();
@@ -2534,8 +2573,8 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       if (old !== undefined) { if (old.inputKey !== k.value || !old.outcome) conflict(); await this.completedImport(tx,c,k.value); validateOutcome(old.outcome,c.documents); return {ok:true,value:{outcome:old.outcome,replayed:true}}; }
       await this.requireAuthority(tx,c.expectedAuthority);
       const importHead=c.expectedAuthority.record?.acceptedParent;
-      if(importHead&&await this.draftRotationManifestVersion(tx,c.scopeId,importHead)===8)conflict();
-      for(const doc of c.documents)if((await this.draftRotationSeed(tx,c.scopeId,doc.documentId))?.version===8)conflict();
+      if(importHead&&await this.draftRotationManifestVersion(tx,c.scopeId,importHead)!==null)conflict();
+      for(const doc of c.documents)if(await this.draftRotationSeed(tx,c.scopeId,doc.documentId))conflict();
       if (incoming) await this.requireIncomingAuthor(tx,c.scopeId,incoming.authorDevice);
       if (inbox === undefined || await tx.get(key('applied',c.scopeId,c.itemId)) !== undefined) conflict();
       for (const command of c.commands) {

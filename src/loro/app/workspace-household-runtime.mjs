@@ -332,14 +332,19 @@ export async function openWorkspaceHouseholdRuntime({storage,resolved,installedS
   for(const {documentId} of resolved.members)await content(scope.epochId,()=>{}, {...scope,documentId});
  }
  let deliveryContent;
- const deliveries=installation&&!paired&&wrapping?installedRecipeDelivery({sodium,keys,signing,wrapping,provider,pin,resolved,baselineContent:content,bindContent:use=>{deliveryContent=use;}}):null;
+ const writableDraftRotation=!!draftRotation&&[7,8].includes(resolved.state?.events?.at(-1)?.rotation?.manifest?.version);
+ const deliveries=((installation&&!paired)||writableDraftRotation)&&wrapping
+  ? installedRecipeDelivery({sodium,keys,signing,wrapping,provider,pin,resolved,baselineContent:content,
+     bindContent:use=>{deliveryContent=use;},allowSingleDevice:writableDraftRotation})
+  : null;
  const codec=deliveries?.codec??candidateCodec(localProvider(sodium,keys,{signing,content}));
  const runtime=new OfflineRuntime({storage,codec,LoroDoc,decodeImportBlobMeta,scope,keyRef:scope.epochId,
   authority:{kind:'household',rootPin:pin,provider,selectionIndex:resolved.selectionIndex,
    ...(rotation?{[draftRotation?'draftRotation':'adultRemoval']:{options:rotationOptions,resolved:structuredClone(resolved)}}:{}),
    ...(returnedPolicy?{returnedPolicy:{targetHead:returnedPolicy.targetHead,keys,sodium,resolved:structuredClone(resolved)}}:{}),
    ...(activatedPolicy?{activatedPolicy:{targetHead:activatedPolicy.targetHead,keys,resolved:structuredClone(resolved)}}:{}),
-   ...(installation?{installedSet:{...installation,recipeCatalog:deliveries?.recipeCatalog},recipeDelivery:deliveries}:{})}});
+   ...(installation?{installedSet:{...installation,recipeCatalog:deliveries?.recipeCatalog}}:{}),
+   ...(deliveries?{recipeDelivery:deliveries}:{})}});
  if(installation||activatedPolicy||returnedPolicy||rotation)await runtime.authorize();
  const originalScope=structuredClone(scope), authority=runtime.authority;
  const useContent=deliveryContent??content;

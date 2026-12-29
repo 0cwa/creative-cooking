@@ -145,17 +145,15 @@ export function openNativeHouseholdPersistence({name, openDatabase, workspaceRun
         }
         const verified=await admission();
         if (!verified) throw Error('MISSING_ADMISSION');
-        if (mode === 'open' && verified.recovered) {
-          return {...verified, sequences:{reserve:() => { throw Error('READ_ONLY_WORKSPACE'); }, close:() => {}}};
-        }
-        if ((verified.activatedPolicy || verified.adultRemoval || verified.draftRotation) && (enrollment?.stage !== 'active' || !activation || mayInitialize)) throw Error('MISSING_ENROLLMENT');
+        const fixedEnrollment=!!(verified.activatedPolicy || verified.adultRemoval || verified.draftRotation && !verified.recovered);
+        if (fixedEnrollment && (enrollment?.stage !== 'active' || !activation || mayInitialize)) throw Error('MISSING_ENROLLMENT');
         if (mode === 'open' && (enrollment??legacy)?.stage === 'pending') throw Error('INCOMPLETE_ENROLLMENT');
-        if((verified.installedSet || activation !== undefined)&&!enrollment&&!legacy)throw Error('MISSING_ENROLLMENT');
+        if((verified.installedSet || verified.recovered || activation !== undefined)&&!enrollment&&!legacy)throw Error('MISSING_ENROLLMENT');
         const counters = openDatabase(`${name}-${operationId}`);
         try {
           const initialize = mode === 'finalize' && mayInitialize && !alreadyActive;
           const sequences = openNativeSequences(counters, [scope.id], initialize);
-          if (!(verified.activatedPolicy || verified.adultRemoval || verified.draftRotation) && (enrollment?.stage !== 'active' || activation === undefined)) {
+          if (!fixedEnrollment && (enrollment?.stage !== 'active' || activation === undefined)) {
             await workspaceRun(true, async tx => {
               await tx.put(key, {...identity, stage:'active'});
               await tx.put(activationKey(scope.id), identity);

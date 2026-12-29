@@ -11,7 +11,7 @@ export const draftRotationRecipientPurpose='draft-rotation-recipient-receipt-v2'
 export async function installDraftRotationRelease(options){
  const scope=structuredClone(options.scope),release=structuredClone(options.release);
  const {storage,pin,provider,sodium,keys,recipientDeviceId,recipientAdultId,signSelection,
-  confirmedHead,confirmedGrantHash,recoveryRequest,recoveryRegistration}=options;
+  confirmedHead,confirmedGrantHash,recoveryRequest,recoveryRegistration,prepareEnrollment}=options;
  const operationId=release.proposal.item.event.proposalId;
  const reopen=()=>reopenDraftRotationRecipient({...options,scope,release,operationId});
  const prior=await reopen();
@@ -37,6 +37,7 @@ export async function installDraftRotationRelease(options){
   if(!(signed instanceof Uint8Array)||signed.length!==64)throw Error('INVALID_SIGNER');
   const signature=hex(signed);
   if(!await verifySignature(provider,recipient.signingKeyRef,draftRotationRecipientPurpose,body,signature))throw Error('INVALID_SIGNER');
+  await prepareEnrollment?.();
   let result;
   try { result=await storage.commitDraftRotationRecipient({version:2,operationId,recipientDeviceId,
    publisherProof:release.proof,manifestHash:release.proposal.grant.manifestHash,proof,signature,ciphertext:release.bytes,
