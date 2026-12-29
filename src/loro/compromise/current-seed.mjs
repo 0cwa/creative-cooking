@@ -2,8 +2,10 @@
 import {validate} from '../domain/registry.mjs';
 import {inventoryAreas,isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
 import {
-  collectInventoryObservations,compareCodeUnits,compareEvents,inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,
-  inventoryObservations,inventoryTransfers,ISO_INSTANT,parseInstant,projectInventory,selectWinningCount
+  buildInventoryTimeline,collectInventoryObservations,compareCodeUnits,compareEvents,
+  directCausalFrontier,inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,
+  inventoryObservations,inventoryTransfers,isValidInventoryInstant,parseInstant,
+  projectInventory,selectWinningCount,sliceInventorySinceBarrier
 } from '../domain/inventory.mjs';
 
 const own=(x,k)=>Object.hasOwn(x,k),isObject=x=>x&&typeof x==='object'&&!Array.isArray(x);
@@ -14,7 +16,7 @@ const validId=x=>typeof x==='string'&&x.length>0&&new TextEncoder().encode(x).le
 const text=x=>typeof x==='string';
 const nonemptyText=x=>text(x)&&x.trim().length>0;
 const date=x=>text(x)&&Number.isFinite(Date.parse(x));
-const isoInstant=x=>text(x)&&ISO_INSTANT.test(x)&&Number.isFinite(Date.parse(x));
+const isoInstant=x=>text(x)&&isValidInventoryInstant(x);
 const integer=x=>Number.isSafeInteger(x)&&x>=0;
 const ids=x=>Array.isArray(x)&&x.every(nonemptyText)&&new Set(x).size===x.length;
 const positiveQuantity=x=>text(x)&&(parseInventoryQuantity(x)??0)>0;
@@ -30,6 +32,18 @@ const scalarMaps=[
  ['pantry:',{name:nonemptyText,preference:x=>integer(x)&&x>=1&&x<=5,createdAt:date,updatedAt:date}],
  ['shopping-list:',{name:nonemptyText,currentCycleId:nonemptyText}],
 ];
+function mergeChainEffects(merges,fromId,stopId){
+ const effects=[],seen=new Set();let cur=fromId;
+ while(cur&&cur!==stopId&&!seen.has(cur)){seen.add(cur);const rec=merges[cur];if(!rec?.effectId)break;effects.push(rec.effectId);cur=rec.intoItemId;}
+ return effects;
+}
+function validObservationShape(id,v,invItemsMap){
+ if(!isObject(v))return false;
+ const keys=Object.keys(v).sort().join(',');
+ if(keys!=='area,at,effectId,itemId,quantity'&&keys!=='area,at,effectId,estimated,itemId,quantity')return false;
+ if(keys.includes('estimated')&&v.estimated!==true)return false;
+ return v.effectId===id&&own(invItemsMap,v.itemId)&&isInventoryArea(v.area)&&integer(v.quantity)&&(v.at===null||isoInstant(v.at));
+}
 /** Input must be an authenticated local draft. Reject unknown schema rather than copying it. */
 export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMapping=false,schemaVersion=1,
  omittedRecipeIds=[],childRecipeIngredients=new Map()}){
@@ -39,7 +53,9 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
  if(!isObject(invItemsMap)||!isObject(invCountsMap)||!isObject(invObsMap)||!isObject(invMergesMap)||!isObject(invTransfersMap))throw Error('INVALID_SEED_SOURCE');
  const hasInventory=Object.keys(invItemsMap).length>0||Object.keys(invCountsMap).length>0||Object.keys(invObsMap).length>0||Object.keys(invMergesMap).length>0||Object.keys(invTransfersMap).length>0;
  if(schemaVersion<4&&hasInventory)throw Error('UNSUPPORTED_SEED_SOURCE');
- const marker=(oldEffect,preserve=false)=>{if(!validId(oldEffect)||!markers[oldEffect])throw Error('MISSING_SEED_IDENTITY');let m=required.get(oldEffect);if(!m){const original=markers[oldEffect];const originalCommand=original.version===2&&original.command?.effectId===oldEffect?original.command.commandId:original.version===3&&original.effectId===oldEffect?original.commandId:null;if(!validId(originalCommand))throw Error('UNSUPPORTED_SEED_SOURCE');m={oldEffect,commandId:preserve?originalCommand:null,preserve};required.set(oldEffect,m)}else if(preserve){m.preserve=true;m.commandId=markers[oldEffect].version===2?markers[oldEffect].command.commandId:markers[oldEffect].commandId}return oldEffect};
+ const verifyMarkerId=oldEffect=>{if(!validId(oldEffect)||!markers[oldEffect])throw Error('MISSING_SEED_IDENTITY');const original=markers[oldEffect];const originalCommand=original.version===2&&original.command?.effectId===oldEffect?original.command.commandId:original.version===3&&original.effectId===oldEffect?original.commandId:null;if(!validId(originalCommand))throw Error('UNSUPPORTED_SEED_SOURCE');return originalCommand;};
+ const marker=(oldEffect,preserve=false)=>{const originalCommand=verifyMarkerId(oldEffect);let m=required.get(oldEffect);if(!m){m={key:oldEffect,oldEffect,sourceEffectIds:null,commandId:preserve?originalCommand:null,preserve};required.set(oldEffect,m)}else if(preserve){m.preserve=true;m.commandId=originalCommand}return oldEffect};
+ const collapsedMarker=(slotKey,sourceEffectIds)=>{if(!Array.isArray(sourceEffectIds)||!sourceEffectIds.length)throw Error('MISSING_SEED_IDENTITY');const normalized=[...new Set(sourceEffectIds)].sort(compareCodeUnits);for(const id of normalized)verifyMarkerId(id);if(required.has(slotKey))throw Error('SEED_ID_CONFLICT');required.set(slotKey,{key:slotKey,oldEffect:normalized[0],sourceEffectIds:normalized,commandId:null,preserve:false});return slotKey};
  const put=(container,key,value)=>{if(!validId(container)||!validId(key)||value===undefined)throw Error('INVALID_SEED');ops.push({container,key,value:structuredClone(value)});if(ops.length>16384)throw Error('TOO_LARGE')};
  if(isObject(state.recipe)&&Object.keys(state.recipe).length)throw Error('UNSUPPORTED_SOURCE_SCHEMA');
  const recipeIndex=state['recipe-index']??{};if(!isObject(recipeIndex))throw Error('INVALID_SEED');for(const id of Object.keys(recipeIndex).sort()){const map=state[mapName('recipe',id)];if(!isObject(map))throw Error('INVALID_SEED_SOURCE');if(map.removed===true||map.removedAt)continue;live.add(JSON.stringify(['recipe',id]));put('recipe-index',id,{seedRef:marker(recipeIndex[id])});for(const [k,v]of Object.entries(pick(map,['title','description','portions','notes','createdAt','updatedAt'])))put(mapName('recipe',id),k,v);
@@ -48,28 +64,49 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
  const pantryIndex=state['pantry-index']??{};if(!isObject(pantryIndex))throw Error('INVALID_SEED');for(const id of Object.keys(pantryIndex).sort()){const p=state[mapName('pantry',id)];if(!isObject(p))throw Error('INVALID_SEED_SOURCE');if(p.removed===true||p.removedAt)continue;live.add(JSON.stringify(['pantry',id]));put('pantry-index',id,{seedRef:marker(pantryIndex[id])});for(const [k,v]of Object.entries(pick(p,['name','preference','createdAt','updatedAt'])))put(mapName('pantry',id),k,v)}
  for(const [name,value] of Object.entries(state)){if(!isObject(value)||Object.keys(value).length===0)continue;if(name.startsWith('recipe:')){let entity;try{entity=decodeURIComponent(name.slice(7))}catch{throw Error('INVALID_SEED_SOURCE')}if(!own(recipeIndex,entity))throw Error('INVALID_SEED_SOURCE')}if(name.startsWith('pantry:')){let entity;try{entity=decodeURIComponent(name.slice(7))}catch{throw Error('INVALID_SEED_SOURCE')}if(!own(pantryIndex,entity))throw Error('INVALID_SEED_SOURCE')}}
  if(schemaVersion===4&&hasInventory){
+  const sourceInvEffects=new Set();
+  const claimSourceEffect=id=>{if(!validId(id)||sourceInvEffects.has(id))throw Error('INVALID_SEED_SOURCE');sourceInvEffects.add(id);};
   for(const id of Object.keys(invItemsMap).sort(compareCodeUnits)){
    const item=invItemsMap[id];
    if(!isObject(item)||!nonemptyText(item.name)||!validId(item.effectId))throw Error('INVALID_SEED_SOURCE');
+   claimSourceEffect(item.effectId);
    put(inventoryItems,id,{name:item.name,effectId:{seedRef:marker(item.effectId)}});
   }
   for(const fromId of Object.keys(invMergesMap).sort(compareCodeUnits)){
    const merge=invMergesMap[fromId];
    if(!isObject(merge)||!own(invItemsMap,fromId)||!own(invItemsMap,merge.intoItemId)||fromId===merge.intoItemId||!validId(merge.effectId))throw Error('INVALID_SEED_SOURCE');
+   claimSourceEffect(merge.effectId);
    put(inventoryMerges,fromId,{intoItemId:merge.intoItemId,effectId:{seedRef:marker(merge.effectId)}});
   }
   for(const [txKey,tx] of Object.entries(invTransfersMap)){
    if(!isObject(tx)||tx.effectId!==txKey||!own(invItemsMap,tx.itemId)||!isInventoryArea(tx.fromArea)||!isInventoryArea(tx.toArea)||tx.fromArea===tx.toArea||!integer(tx.quantity)||tx.quantity<1||!isoInstant(tx.at))throw Error('INVALID_SEED_SOURCE');
+   claimSourceEffect(tx.effectId);
   }
   for(const [obsKey,obs] of Object.entries(invObsMap)){
-   if(!isObject(obs)||obs.effectId!==obsKey||!own(invItemsMap,obs.itemId)||!isInventoryArea(obs.area)||!integer(obs.quantity)||!(obs.at===null||isoInstant(obs.at)))throw Error('INVALID_SEED_SOURCE');
+   if(!validObservationShape(obsKey,obs,invItemsMap))throw Error('INVALID_SEED_SOURCE');
+   claimSourceEffect(obs.effectId);
   }
   for(const [countKey,entry] of Object.entries(invCountsMap)){
    let tuple;try{tuple=JSON.parse(countKey)}catch{throw Error('INVALID_SEED_SOURCE')}
    if(!Array.isArray(tuple)||tuple.length!==2||!own(invItemsMap,tuple[0])||!isInventoryArea(tuple[1])||countKey!==inventoryCountKey(tuple[0],tuple[1])||!isObject(entry)||!integer(entry.quantity)||!validId(entry.effectId))throw Error('INVALID_SEED_SOURCE');
+   if(own(invObsMap,entry.effectId)){
+    const obs=invObsMap[entry.effectId];
+    if(obs.itemId!==tuple[0]||obs.area!==tuple[1]||obs.quantity!==entry.quantity)throw Error('INVALID_SEED_SOURCE');
+   }else if(sourceInvEffects.has(entry.effectId)){
+    throw Error('INVALID_SEED_SOURCE');
+   }
   }
   const projectedInventory=projectInventory(state);
   const emittedObs=new Map(),emittedCounts=new Map(),emittedTransfers=new Set();
+  const recordEmittedObs=(refKey,obs)=>{
+   emittedObs.set(refKey,obs);
+   const countKey=inventoryCountKey(obs.itemId,obs.area);
+   const prev=emittedCounts.get(countKey);
+   const candidateOrder={epoch:parseInstant(obs.at),kindOrder:0,effectId:refKey,itemId:obs.itemId};
+   if(!prev||compareEvents(candidateOrder,prev.order)>0){
+    emittedCounts.set(countKey,{quantity:obs.quantity,refKey,order:candidateOrder});
+   }
+  };
   for(const canon of projectedInventory){
    const groupIds=[canon.id,...(canon.mergedIds??[])],groupSet=new Set(groupIds);
    const groupTransfers=Object.values(invTransfersMap).filter(tx=>groupSet.has(tx.itemId));
@@ -79,69 +116,109 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
     for(const area of inventoryAreas){
      const win=selectWinningCount(state,canon.id,canon.mergedIds??[],area);
      if(!win)continue;
-     emittedCounts.set(inventoryCountKey(win.itemId,area),{quantity:win.entry.quantity,effectId:win.entry.effectId});
      const obs=obsByEffect.get(win.entry.effectId);
-     emittedObs.set(win.entry.effectId,{
+     const refKey=marker(win.entry.effectId);
+     recordEmittedObs(refKey,{
       itemId:win.itemId,area,quantity:win.entry.quantity,
       at:obs&&isoInstant(obs.at)?obs.at:null,
-      effectId:win.entry.effectId
+      ...(obs?.estimated?{estimated:true}:{})
      });
     }
     continue;
    }
-   // Build the exact sorted event timeline and find the latest clean all-area
-   // recount barrier (where every area was physically counted with zero transfers
-   // interleaved). Anything before that barrier cannot affect state at or after it.
-   const timeline=[
-    ...groupObs.map(obs=>({kind:'count',kindOrder:0,itemId:obs.itemId,area:obs.area,quantity:obs.quantity,at:isoInstant(obs.at)?obs.at:null,epoch:obs.epoch,effectId:obs.effectId})),
-    ...groupTransfers.map(tx=>({kind:'transfer',kindOrder:1,itemId:tx.itemId,fromArea:tx.fromArea,toArea:tx.toArea,quantity:tx.quantity,at:tx.at,epoch:parseInstant(tx.at),effectId:tx.effectId}))
-   ].sort(compareEvents);
-   const lastCountIdx=Object.fromEntries(inventoryAreas.map(area=>[area,-1]));
-   let barrierIdx=-1;
-   for(let idx=0;idx<timeline.length;idx++){
-    const ev=timeline[idx];
-    if(ev.kind==='transfer'){
-     for(const area of inventoryAreas)lastCountIdx[area]=-1;
+   const timeline=buildInventoryTimeline(state,groupObs,groupTransfers);
+   const suffix=sliceInventorySinceBarrier(timeline);
+   // Simulate suffix to find the earliest still-open reconciliation. Any settled
+   // prefix containing transfers collapses into at most one baseline count per
+   // area so long transfer chains never exhaust the 256-identity seed limit.
+   const simBalances={};
+   let openTxIndices=[];
+   for(let idx=0;idx<suffix.length;idx++){
+    const ev=suffix[idx];
+    if(ev.kind==='count'){
+     simBalances[ev.area]=ev.quantity;
+     if(!ev.estimated)openTxIndices=openTxIndices.filter(entry=>entry.fromArea!==ev.area);
+     continue;
+    }
+    const available=simBalances[ev.fromArea];
+    if(available!==undefined&&available>=ev.quantity){
+     simBalances[ev.fromArea]=available-ev.quantity;
+     simBalances[ev.toArea]=(simBalances[ev.toArea]??0)+ev.quantity;
     }else{
-     lastCountIdx[ev.area]=idx;
-     if(inventoryAreas.every(area=>lastCountIdx[area]!==-1)){
-      barrierIdx=Math.min(...inventoryAreas.map(area=>lastCountIdx[area]));
+     openTxIndices.push({idx,fromArea:ev.fromArea});
+    }
+   }
+   const firstOpenIdx=openTxIndices.length?openTxIndices[0].idx:-1;
+   const collapseEnd=firstOpenIdx===-1?suffix.length:firstOpenIdx;
+   const prefix=suffix.slice(0,collapseEnd);
+   const tail=firstOpenIdx===-1?[]:suffix.slice(firstOpenIdx);
+   if(prefix.some(ev=>ev.kind==='transfer')){
+    const prefixBalances={},prefixCounted=new Set();
+    let lastPrefixAt=null,lastPrefixEpoch=Number.NEGATIVE_INFINITY;
+    const prefixAliasMerges=[];
+    for(const ev of prefix){
+     if(ev.itemId!==canon.id)prefixAliasMerges.push(...mergeChainEffects(invMergesMap,ev.itemId,canon.id));
+     if(isoInstant(ev.at)){
+      const ep=parseInstant(ev.at);
+      if(ep>=lastPrefixEpoch){lastPrefixEpoch=ep;lastPrefixAt=ev.at;}
+     }
+     if(ev.kind==='count'){
+      prefixBalances[ev.area]=ev.quantity;
+      if(!ev.estimated)prefixCounted.add(ev.area);
+     }else{
+      const available=prefixBalances[ev.fromArea];
+      if(available!==undefined&&available>=ev.quantity){
+       prefixBalances[ev.fromArea]=available-ev.quantity;
+       prefixBalances[ev.toArea]=(prefixBalances[ev.toArea]??0)+ev.quantity;
+      }
      }
     }
-   }
-   const suffix=barrierIdx===-1?timeline:timeline.slice(barrierIdx);
-   const firstTxIdx=suffix.findIndex(ev=>ev.kind==='transfer');
-   if(firstTxIdx===-1){
+    const prefixSources=directCausalFrontier(state,[...prefix.map(ev=>ev.effectId),...prefixAliasMerges]);
     for(const area of inventoryAreas){
-     const areaCounts=suffix.filter(ev=>ev.kind==='count'&&ev.area===area);
+     if(prefixBalances[area]===undefined)continue;
+     const slotKey=`\0inv-baseline:${canon.id}:${area}`;
+     collapsedMarker(slotKey,prefixSources);
+     recordEmittedObs(slotKey,{
+      itemId:canon.id,area,quantity:prefixBalances[area],at:lastPrefixAt,
+      ...(prefixCounted.has(area)?{}:{estimated:true})
+     });
+    }
+   }else{
+    for(const area of inventoryAreas){
+     const areaCounts=prefix.filter(ev=>ev.kind==='count'&&ev.area===area);
      const latest=areaCounts[areaCounts.length-1];
      if(!latest)continue;
-     emittedCounts.set(inventoryCountKey(latest.itemId,area),{quantity:latest.quantity,effectId:latest.effectId});
-     emittedObs.set(latest.effectId,{itemId:latest.itemId,area,quantity:latest.quantity,at:latest.at,effectId:latest.effectId});
+     const refKey=marker(latest.effectId);
+     recordEmittedObs(refKey,{
+      itemId:latest.itemId,area,quantity:latest.quantity,
+      at:isoInstant(latest.at)?latest.at:null,
+      ...(latest.estimated?{estimated:true}:{})
+     });
     }
-    continue;
    }
-   for(const ev of suffix)if(ev.kind==='transfer')emittedTransfers.add(ev.effectId);
-   for(const area of inventoryAreas){
-    const beforeTx=suffix.slice(0,firstTxIdx).filter(ev=>ev.kind==='count'&&ev.area===area);
-    const afterTx=suffix.slice(firstTxIdx+1).filter(ev=>ev.kind==='count'&&ev.area===area);
-    const retained=[...(beforeTx.length?[beforeTx[beforeTx.length-1]]:[]),...afterTx];
-    for(const obs of retained){
-     emittedObs.set(obs.effectId,{itemId:obs.itemId,area,quantity:obs.quantity,at:obs.at,effectId:obs.effectId});
+   for(const ev of tail){
+    if(ev.kind==='transfer'){
+     marker(ev.effectId);
+     emittedTransfers.add(ev.effectId);
+    }else{
+     const refKey=marker(ev.effectId);
+     recordEmittedObs(refKey,{
+      itemId:ev.itemId,area:ev.area,quantity:ev.quantity,
+      at:isoInstant(ev.at)?ev.at:null,
+      ...(ev.estimated?{estimated:true}:{})
+     });
     }
-    const latest=retained[retained.length-1];
-    if(latest)emittedCounts.set(inventoryCountKey(latest.itemId,area),{quantity:latest.quantity,effectId:latest.effectId});
    }
   }
   for(const [countKey,entry] of [...emittedCounts.entries()].sort(([a],[b])=>compareCodeUnits(a,b))){
-   put(inventoryCounts,countKey,{quantity:entry.quantity,effectId:{seedRef:marker(entry.effectId)}});
+   put(inventoryCounts,countKey,{quantity:entry.quantity,effectId:{seedRef:entry.refKey}});
   }
-  for(const [obsId,obs] of [...emittedObs.entries()].sort(([a],[b])=>compareCodeUnits(a,b))){
-   put(inventoryObservations,obsId,{itemId:obs.itemId,area:obs.area,quantity:obs.quantity,at:obs.at,effectId:{seedRef:marker(obsId)},oldKey:obsId});
+  for(const [refKey,obs] of [...emittedObs.entries()].sort(([a],[b])=>compareCodeUnits(a,b))){
+   put(inventoryObservations,refKey,{itemId:obs.itemId,area:obs.area,quantity:obs.quantity,at:obs.at,...(obs.estimated?{estimated:true}:{}),effectId:{seedRef:refKey},oldKey:refKey});
   }
   for(const txId of [...emittedTransfers].sort(compareCodeUnits)){
    const tx=invTransfersMap[txId];
-   put(inventoryTransfers,txId,{itemId:tx.itemId,fromArea:tx.fromArea,toArea:tx.toArea,quantity:tx.quantity,at:tx.at,effectId:{seedRef:marker(txId)},oldKey:txId});
+   put(inventoryTransfers,txId,{itemId:tx.itemId,fromArea:tx.fromArea,toArea:tx.toArea,quantity:tx.quantity,at:tx.at,effectId:{seedRef:txId},oldKey:txId});
   }
  }
  if(schemaVersion<4&&Object.keys(state).some(name=>name.startsWith('shopping-item-fields:')&&Object.keys(state[name]??{}).length||name.startsWith('shopping-list:')&&Object.keys(state[name]??{}).some(k=>!['name','currentCycleId'].includes(k))))throw Error('UNSUPPORTED_SEED_SOURCE');const cycles=state['shopping-cycles']??{},currentCycles=new Set();if(!isObject(cycles))throw Error('INVALID_SEED');for(const name of Object.keys(state).sort())if(name.startsWith('shopping-list:')){const list=state[name];if(isObject(list)&&Object.keys(list).length===0)continue;if(!isObject(list)||!validId(list.currentCycleId)||typeof list.name!=='string')throw Error('INVALID_SEED_SOURCE');if(schemaVersion===4&&list.removedAt)continue;const cycle=cycles[list.currentCycleId];if(!isObject(cycle)||!validId(cycle.effectId))throw Error('INVALID_SEED');let listId;try{listId=decodeURIComponent(name.slice('shopping-list:'.length))}catch{throw Error('INVALID_SEED')}if(cycle.listId!==listId)throw Error('INVALID_SEED');if(schemaVersion===4)live.add(JSON.stringify(['shopping-list',listId]));currentCycles.add(list.currentCycleId);put(name,'name',list.name);put(name,'currentCycleId',list.currentCycleId);put('shopping-cycles',list.currentCycleId,{...pick(cycle,['listId','startedAt']),effectId:{seedRef:marker(cycle.effectId)}})}
@@ -199,12 +276,23 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
   if(effect)put(name,'effect',{seedRef:marker(effect)});
  }
  if(required.size>256)throw Error('TOO_LARGE');
- const sorted=[...required.values()].sort((a,b)=>includeLocalMapping?(a.oldEffect<b.oldEffect?-1:a.oldEffect>b.oldEffect?1:0):a.oldEffect.localeCompare(b.oldEffect)),ids=new Map(),reserved=[];for(let i=0;i<sorted.length;i++){const m=sorted[i],effectId=m.preserve?m.oldEffect:`seed:${seedId}:${i}`,commandId=m.preserve?m.commandId:`seed-command:${seedId}:${i}`;if(!validId(effectId)||!validId(commandId))throw Error('INVALID_SEED');ids.set(m.oldEffect,effectId);reserved.push({effectId,commandId})}
+ const padInventoryIds=schemaVersion===4&&hasInventory;
+ const sorted=[...required.values()].sort((a,b)=>(padInventoryIds||includeLocalMapping)?compareCodeUnits(a.key,b.key):a.key.localeCompare(b.key)),ids=new Map(),reserved=[];
+ for(let i=0;i<sorted.length;i++){
+  const m=sorted[i],suffix=padInventoryIds?String(i).padStart(4,'0'):String(i);
+  const effectId=m.preserve?m.oldEffect:`seed:${seedId}:${suffix}`,commandId=m.preserve?m.commandId:`seed-command:${seedId}:${suffix}`;
+  if(!validId(effectId)||!validId(commandId))throw Error('INVALID_SEED');
+  ids.set(m.key,effectId);reserved.push({effectId,commandId});
+ }
  if(new Set(reserved.map(x=>x.effectId)).size!==reserved.length||new Set(reserved.map(x=>x.commandId)).size!==reserved.length)throw Error('SEED_ID_CONFLICT');
  const rewrite=x=>Array.isArray(x)?x.map(rewrite):isObject(x)?(Object.keys(x).length===1&&own(x,'seedRef')?ids.get(x.seedRef):Object.fromEntries(Object.entries(x).map(([k,v])=>[k,rewrite(v)]))):x;
  const remapKeyContainers=new Set(['shopping-item-versions',inventoryObservations,inventoryTransfers]);
- const doc=new LoroDoc();doc.setPeerId(peerId);for(const o of ops.sort((a,b)=>includeLocalMapping?((a.container<b.container?-1:a.container>b.container?1:0)||(a.key<b.key?-1:a.key>b.key?1:0)):(a.container.localeCompare(b.container)||a.key.localeCompare(b.key)))){const key=remapKeyContainers.has(o.container)?ids.get(o.value.oldKey):o.key,value=rewrite(o.value);if(remapKeyContainers.has(o.container))delete value.oldKey;doc.getMap(o.container).set(key,canonical(value))}for(const x of reserved)doc.getMap('domain-effects').set(x.effectId,{version:3,seedId,commandId:x.commandId,effectId:x.effectId});
- const snapshot=doc.export({mode:'snapshot'});if(snapshot.length>1024*1024)throw Error('TOO_LARGE');return {version:1,seedId,peerId,snapshot,identities:reserved,purchaseIds:[...purchaseIds].sort(),...(includeLocalMapping?{localMapping:sorted.map(m=>({oldEffectId:m.oldEffect,effectId:ids.get(m.oldEffect)}))}:{})};
+ const doc=new LoroDoc();doc.setPeerId(peerId);for(const o of ops.sort((a,b)=>(padInventoryIds||includeLocalMapping)?(compareCodeUnits(a.container,b.container)||compareCodeUnits(a.key,b.key)):(a.container.localeCompare(b.container)||a.key.localeCompare(b.key)))){const key=remapKeyContainers.has(o.container)?ids.get(o.value.oldKey):o.key,value=rewrite(o.value);if(remapKeyContainers.has(o.container))delete value.oldKey;doc.getMap(o.container).set(key,canonical(value))}for(const x of reserved)doc.getMap('domain-effects').set(x.effectId,{version:3,seedId,commandId:x.commandId,effectId:x.effectId});
+ const snapshot=doc.export({mode:'snapshot'});if(snapshot.length>1024*1024)throw Error('TOO_LARGE');
+ return {
+  version:1,seedId,peerId,snapshot,identities:reserved,purchaseIds:[...purchaseIds].sort(),
+  ...(includeLocalMapping?{localMapping:sorted.map(m=>({oldEffectId:m.oldEffect,effectId:ids.get(m.key),...(m.sourceEffectIds?{sourceEffectIds:m.sourceEffectIds}:{})}))}:{})
+ };
 }
 /** Verify a stored seed has exactly one insert per visible field and no hidden history. */
 export function verifyCurrentSeed({LoroDoc,snapshot,seed,schemaVersion=1,requireComplete=false}){
@@ -239,7 +327,7 @@ export function verifyCurrentSeed({LoroDoc,snapshot,seed,schemaVersion=1,require
    if(name===inventoryItems&&Object.entries(map).some(([id,v])=>!nonemptyText(id)||!isObject(v)||Object.keys(v).sort().join(',')!=='effectId,name'||!nonemptyText(v.name)||!identities.has(v.effectId)))throw Error('INVALID_SEED');
    if(name===inventoryMerges&&Object.entries(map).some(([fromId,v])=>!own(invItemsMap,fromId)||!isObject(v)||Object.keys(v).sort().join(',')!=='effectId,intoItemId'||!own(invItemsMap,v.intoItemId)||fromId===v.intoItemId||!identities.has(v.effectId)))throw Error('INVALID_SEED');
    if(name===inventoryCounts&&Object.entries(map).some(([countKey,v])=>{let tuple;try{tuple=JSON.parse(countKey)}catch{return true}return !Array.isArray(tuple)||tuple.length!==2||!own(invItemsMap,tuple[0])||!isInventoryArea(tuple[1])||countKey!==inventoryCountKey(tuple[0],tuple[1])||!isObject(v)||Object.keys(v).sort().join(',')!=='effectId,quantity'||!integer(v.quantity)||!identities.has(v.effectId)}))throw Error('INVALID_SEED');
-   if(name===inventoryObservations&&Object.entries(map).some(([id,v])=>!isObject(v)||Object.keys(v).sort().join(',')!=='area,at,effectId,itemId,quantity'||v.effectId!==id||!identities.has(id)||!own(invItemsMap,v.itemId)||!isInventoryArea(v.area)||!integer(v.quantity)||!(v.at===null||isoInstant(v.at))))throw Error('INVALID_SEED');
+   if(name===inventoryObservations&&Object.entries(map).some(([id,v])=>!identities.has(id)||!validObservationShape(id,v,invItemsMap)))throw Error('INVALID_SEED');
    if(name===inventoryTransfers&&Object.entries(map).some(([id,v])=>!isObject(v)||Object.keys(v).sort().join(',')!=='at,effectId,fromArea,itemId,quantity,toArea'||v.effectId!==id||!identities.has(id)||!own(invItemsMap,v.itemId)||!isInventoryArea(v.fromArea)||!isInventoryArea(v.toArea)||v.fromArea===v.toArea||!integer(v.quantity)||v.quantity<1||!isoInstant(v.at)))throw Error('INVALID_SEED');
   }
   if((name==='recipe-index'||name==='pantry-index'||name.startsWith('recipe-ingredient-index:')||name.startsWith('recipe-step-index:'))&&Object.values(map).some(v=>!identities.has(v)))throw Error('INVALID_SEED');
@@ -279,6 +367,27 @@ export function verifyCurrentSeed({LoroDoc,snapshot,seed,schemaVersion=1,require
       !ids(p.pantryItemIds)||!date(p.purchasedAt)||!nonemptyText(p.author)||(p.acquisitions!==undefined&&!validAcquisitions(p.acquisitions,p.itemIds,invItemsMap))))throw Error('INVALID_SEED');
   }
   if(name==='domain-effects'&&(Object.keys(map).length!==identities.size||Object.entries(map).some(([id,m])=>!isObject(m)||Object.keys(m).sort().join(',')!=='commandId,effectId,seedId,version'||m.version!==3||m.seedId!==seed.seedId||m.effectId!==id||m.commandId!==identities.get(id))))throw Error('INVALID_SEED');
+ }
+ if(schemaVersion===4){
+  const invCounts=state[inventoryCounts]??{},invObs=state[inventoryObservations]??{},invMerges=state[inventoryMerges]??{},invTxs=state[inventoryTransfers]??{};
+  const usedInvEffects=new Set();
+  const claim=id=>{if(usedInvEffects.has(id))throw Error('INVALID_SEED');usedInvEffects.add(id);};
+  for(const v of Object.values(invItemsMap))claim(v.effectId);
+  for(const v of Object.values(invMerges))claim(v.effectId);
+  for(const v of Object.values(invObs))claim(v.effectId);
+  for(const v of Object.values(invTxs))claim(v.effectId);
+  const latestByCountKey=new Map();
+  for(const obs of Object.values(invObs)){
+   const countKey=inventoryCountKey(obs.itemId,obs.area);
+   const order={epoch:parseInstant(obs.at),kindOrder:0,effectId:obs.effectId,itemId:obs.itemId};
+   const prev=latestByCountKey.get(countKey);
+   if(!prev||compareEvents(order,prev.order)>0)latestByCountKey.set(countKey,{obs,order});
+  }
+  if(latestByCountKey.size!==Object.keys(invCounts).length)throw Error('INVALID_SEED');
+  for(const [countKey,{obs}] of latestByCountKey){
+   const countEntry=invCounts[countKey];
+   if(!countEntry||countEntry.effectId!==obs.effectId||countEntry.quantity!==obs.quantity)throw Error('INVALID_SEED');
+  }
  }
  if((schemaVersion===1&&!isObject(state['domain-effects']))||Object.keys(state['domain-effects']??{}).length!==identities.size)throw Error('INVALID_SEED');
  for(const change of changes){if(change.msg!==undefined&&change.msg!==null)throw Error('INVALID_SEED');const peer=String(change.id).split('@')[1];if(!peer)throw Error('INVALID_SEED');peers.add(peer);for(const op of change.ops){const prefix='cid:root-',suffix=':Map';if(typeof op.container!=='string'||!op.container.startsWith(prefix)||!op.container.endsWith(suffix)||op.content?.type!=='insert'||typeof op.content.key!=='string')throw Error('INVALID_SEED');const name=op.container.slice(prefix.length,-suffix.length),key=op.content.key,identity=JSON.stringify([name,key]);if(seen.has(identity)||!state[name]||!own(state[name],key)||!eq(state[name][key],op.content.value))throw Error('INVALID_SEED');seen.add(identity)}}

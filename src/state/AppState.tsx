@@ -421,9 +421,11 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
           ? inventory.map(item => {
               if (item.id !== id) return item;
               const remainingReconciliations = item.reconciliations?.filter(entry => entry.fromArea !== area);
+              const remainingEstimated = item.estimatedAreas?.filter(entry => entry !== area);
               return {
                 ...item,
                 counts: { ...item.counts, [area]: quantity },
+                ...(remainingEstimated?.length ? { estimatedAreas: remainingEstimated } : { estimatedAreas: undefined }),
                 ...(remainingReconciliations?.length ? { reconciliations: remainingReconciliations } : { reconciliations: undefined })
               };
             })
@@ -453,15 +455,23 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       };
       return {
         ...current,
-        inventory: inventory.map(item => item.id === itemId ? {
-          ...item,
-          counts: {
-            ...item.counts,
-            [fromArea]: available - quantity,
-            [toArea]: (item.counts[toArea] ?? 0) + quantity
-          },
-          transfers: [...(item.transfers ?? []), transfer]
-        } : item)
+        inventory: inventory.map(item => {
+          if (item.id !== itemId) return item;
+          const destUncounted = item.counts[toArea] === undefined || item.estimatedAreas?.includes(toArea);
+          const nextEstimated = destUncounted
+            ? [...new Set([...(item.estimatedAreas ?? []), toArea])]
+            : item.estimatedAreas;
+          return {
+            ...item,
+            counts: {
+              ...item.counts,
+              [fromArea]: available - quantity,
+              [toArea]: (item.counts[toArea] ?? 0) + quantity
+            },
+            ...(nextEstimated?.length ? { estimatedAreas: nextEstimated } : {}),
+            transfers: [...(item.transfers ?? []), transfer]
+          };
+        })
       };
     });
   }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
@@ -509,16 +519,28 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
         ...(fromItem.mergedIds ?? [])
       ])].filter(id => id !== intoItem.id).sort();
       const nextCounts = { ...intoItem.counts };
+      let remainingEstimated = intoItem.estimatedAreas;
+      let remainingReconciliations = intoItem.reconciliations;
       if (counts) {
         for (const area of ['pantry', 'garage'] as const) {
-          if (counts[area] !== undefined) nextCounts[area] = counts[area];
+          if (counts[area] !== undefined) {
+            nextCounts[area] = counts[area];
+            remainingEstimated = remainingEstimated?.filter(entry => entry !== area);
+            remainingReconciliations = remainingReconciliations?.filter(entry => entry.fromArea !== area);
+          }
         }
       }
       return {
         ...current,
         inventory: inventory
           .filter(item => item.id !== fromItemId)
-          .map(item => item.id === intoItemId ? { ...item, counts: nextCounts, mergedIds } : item)
+          .map(item => item.id === intoItemId ? {
+            ...item,
+            counts: nextCounts,
+            mergedIds,
+            ...(remainingEstimated?.length ? { estimatedAreas: remainingEstimated } : { estimatedAreas: undefined }),
+            ...(remainingReconciliations?.length ? { reconciliations: remainingReconciliations } : { reconciliations: undefined })
+          } : item)
       };
     });
   }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);

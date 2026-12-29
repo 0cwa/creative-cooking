@@ -1,7 +1,26 @@
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {inventoryAreas,isInventoryArea} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryObservations,inventoryTransfers,projectInventory,resolveCanonicalInventoryId} from '../domain/inventory.mjs';
+import {
+  buildInventoryTimeline,collectInventoryObservations,directCausalFrontier,
+  inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryTransfers,
+  MAX_INVENTORY_EPOCH,MIN_INVENTORY_EPOCH,parseInstant,projectInventory,
+  resolveCanonicalInventoryId,sliceInventorySinceBarrier
+} from '../domain/inventory.mjs';
 import {validate} from '../domain/registry.mjs';
+
+function mergeChainEffects(merges, fromId, stopId) {
+  const effects = [];
+  const seen = new Set();
+  let cur = fromId;
+  while (cur && cur !== stopId && !seen.has(cur)) {
+    seen.add(cur);
+    const rec = merges[cur];
+    if (!rec?.effectId) break;
+    effects.push(rec.effectId);
+    cur = rec.intoItemId;
+  }
+  return effects;
+}
 
 export function planInventoryAction({doc,before,after,actionId,author,at}) {
   const commands = [];
@@ -10,7 +29,6 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
   const state = doc.toJSON();
   const knownItems = state[inventoryItems] ?? {};
   const knownCounts = state[inventoryCounts] ?? {};
-  const knownObservations = state[inventoryObservations] ?? {};
   const knownMerges = state[inventoryMerges] ?? {};
   const knownTransfers = state[inventoryTransfers] ?? {};
   const liveById = new Map(projectInventory(state).map(item => [item.id, item]));
@@ -57,26 +75,44 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
     }
     if (oldTransfers.size) throw Error('UNSUPPORTED_EDIT');
 
+    const groupIds = [item.id, ...(item.mergedIds ?? [])];
+    const groupSet = new Set(groupIds);
+    const groupObs = collectInventoryObservations(state, groupIds);
+    const groupTransfers = Object.values(knownTransfers).filter(tx => tx && groupSet.has(tx.itemId));
+    let latestEpoch = Number.NEGATIVE_INFINITY;
+    for (const obs of groupObs) {
+      if (obs.epoch > latestEpoch) latestEpoch = obs.epoch;
+    }
+    for (const tx of groupTransfers) {
+      const epoch = parseInstant(tx.at);
+      if (epoch > latestEpoch) latestEpoch = epoch;
+    }
+    function nextTimestamp(requestedAt) {
+      const requested = parseInstant(requestedAt);
+      if (!Number.isFinite(requested)) throw Error('MALFORMED_COMMAND');
+      const clamped = Math.max(requested, latestEpoch + 1);
+      if (clamped < MIN_INVENTORY_EPOCH || clamped > MAX_INVENTORY_EPOCH) throw Error('MALFORMED_COMMAND');
+      latestEpoch = clamped;
+      return new Date(clamped).toISOString();
+    }
+
     const creation = existing?.effectId ?? add('inventory-item-create', {itemId: item.id, name: item.name});
 
     if (newTransfers.length) {
       if (!old || !existing) throw Error('UNSUPPORTED_EDIT');
-      const groupIds = [item.id, ...(item.mergedIds ?? [])];
-      const groupSet = new Set(groupIds);
-      const supplyDeps = [
-        creation,
-        ...groupIds.flatMap(memberId => [
-          knownItems[memberId]?.effectId,
-          knownMerges[memberId]?.effectId,
-          ...inventoryAreas.map(area => knownCounts[inventoryCountKey(memberId, area)]?.effectId)
-        ]),
-        ...Object.values(knownObservations)
-          .filter(obs => obs && groupSet.has(obs.itemId))
-          .map(obs => obs.effectId),
-        ...Object.values(knownTransfers)
-          .filter(tx => tx && groupSet.has(tx.itemId))
-          .map(tx => tx.effectId)
-      ];
+      const timeline = buildInventoryTimeline(state, groupObs, groupTransfers);
+      const window = sliceInventorySinceBarrier(timeline);
+      const aliasMergeDeps = [];
+      for (const ev of window) {
+        if (ev.itemId !== item.id) {
+          aliasMergeDeps.push(...mergeChainEffects(knownMerges, ev.itemId, item.id));
+        }
+      }
+      const windowFrontier = directCausalFrontier(state, [
+        ...window.map(ev => ev.effectId),
+        ...aliasMergeDeps
+      ]);
+      let supplyDeps = [...new Set([creation, ...windowFrontier].filter(Boolean))];
       const simulated = {...live.counts};
       for (const transfer of newTransfers) {
         if (!isInventoryArea(transfer.fromArea) || !isInventoryArea(transfer.toArea) || transfer.fromArea === transfer.toArea
@@ -91,9 +127,9 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
           fromArea: transfer.fromArea,
           toArea: transfer.toArea,
           quantity: transfer.quantity,
-          at: transfer.at || at
+          at: nextTimestamp(transfer.at || at)
         }, supplyDeps, transfer.id || undefined);
-        supplyDeps.push(emittedId);
+        supplyDeps = [creation, emittedId];
       }
       for (const area of inventoryAreas) {
         if (simulated[area] !== item.counts[area]) throw Error('UNSUPPORTED_EDIT');
@@ -103,17 +139,19 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
 
     const changedAreas = inventoryAreas.filter(area => (
       old?.counts[area] !== item.counts[area]
-      || (hasNewMerges && item.counts[area] !== undefined && !knownCounts[inventoryCountKey(item.id, area)])
+      || (hasNewMerges && item.counts[area] !== undefined)
       || (old?.reconciliations?.some(r => r.fromArea === area) && !item.reconciliations?.some(r => r.fromArea === area))
+      || (old?.estimatedAreas?.includes(area) && !item.estimatedAreas?.includes(area) && item.counts[area] !== undefined)
     ));
     for (const area of changedAreas) {
       if (live?.counts[area] !== old?.counts[area]) throw Error('REBASE_REQUIRED');
       const count = knownCounts[inventoryCountKey(item.id, area)];
-      const reconciledIds = (old?.reconciliations ?? [])
-        .filter(r => r.fromArea === area && !(item.reconciliations ?? []).some(next => next.transferId === r.transferId))
-        .map(r => r.transferId);
-      add('inventory-count', {itemId: item.id, area, quantity: item.counts[area]},
-        [creation, count?.effectId, ...reconciledIds]);
+      add('inventory-count', {
+        itemId: item.id,
+        area,
+        quantity: item.counts[area],
+        at: nextTimestamp(at)
+      }, [creation, count?.effectId]);
     }
   }
   for (const [fromId, fromOld] of [...previous.entries()].sort(([a], [b]) => a.localeCompare(b))) {

@@ -17,8 +17,8 @@ type Editor =
 const areaName = { pantry: 'Pantry', garage: 'Garage' };
 const otherArea = (area: InventoryArea): InventoryArea => area === 'pantry' ? 'garage' : 'pantry';
 
-function formatCount(value: number | undefined): string {
-  return value === undefined ? 'Uncounted' : String(value);
+function formatCount(value: number | undefined, estimated = false): string {
+  return value === undefined ? 'Uncounted' : estimated ? `At least ${value}` : String(value);
 }
 
 function initialMergeCounts(source: InventoryItem, target: InventoryItem): Record<InventoryArea, string> {
@@ -212,7 +212,7 @@ export default function InventoryScreen() {
                     {inventoryAreas.map(location => (
                       <View key={location} style={styles.mergeField}>
                         <Text style={styles.muted}>
-                          {areaName[location]} (records: {formatCount(editor.target.counts[location])} and {formatCount(editor.source.counts[location])})
+                          {areaName[location]} (records: {formatCount(editor.target.counts[location], editor.target.estimatedAreas?.includes(location))} and {formatCount(editor.source.counts[location], editor.source.estimatedAreas?.includes(location))})
                         </Text>
                         <TextInput
                           accessibilityLabel={`Combined ${areaName[location]} count`}
@@ -266,15 +266,21 @@ export default function InventoryScreen() {
               return (
                 <View key={item.id} style={styles.row}>
                   <Text style={styles.itemName}>{item.name}</Text>
-                  <Text style={styles.muted}>{item.counts[area] === undefined ? 'Uncounted' : `Counted ${item.counts[area]}`}</Text>
+                  <Text style={styles.muted}>
+                    {item.counts[area] === undefined
+                      ? 'Uncounted'
+                      : item.estimatedAreas?.includes(area)
+                        ? `At least ${item.counts[area]} (moved here; record count to confirm)`
+                        : `Counted ${item.counts[area]}`}
+                  </Text>
                   {isDuplicate && (
                     <Text style={styles.muted}>
-                      Duplicate record {duplicateIndex + 1} of {group.length} · Pantry: {formatCount(item.counts.pantry)} · Garage: {formatCount(item.counts.garage)}
+                      Duplicate record {duplicateIndex + 1} of {group.length} · Pantry: {formatCount(item.counts.pantry, item.estimatedAreas?.includes('pantry'))} · Garage: {formatCount(item.counts.garage, item.estimatedAreas?.includes('garage'))}
                     </Text>
                   )}
-                  {(item.reconciliations ?? []).filter(entry => entry.fromArea === area).map(entry => (
+                  {(item.reconciliations ?? []).filter(entry => entry.fromArea === area || entry.toArea === area).map(entry => (
                     <Text key={entry.transferId} testID="inventory-reconciliation" accessibilityRole="alert" style={styles.error}>
-                      Transfer of {entry.requested} from {areaName[entry.fromArea]} to {areaName[entry.toArea]} could not be applied (only {entry.available} available). Record a fresh count to reconcile.
+                      Transfer of {entry.requested} from {areaName[entry.fromArea]} to {areaName[entry.toArea]} could not be applied (only {entry.available} available). Record a fresh {areaName[entry.fromArea]} count to reconcile.
                     </Text>
                   ))}
                   <View style={styles.actions}>

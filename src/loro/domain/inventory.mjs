@@ -15,10 +15,17 @@ export function compareCodeUnits(a, b) {
 }
 
 export const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+export const MIN_INVENTORY_EPOCH = Date.UTC(2000, 0, 1);
+export const MAX_INVENTORY_EPOCH = Date.UTC(2100, 0, 1);
 
 export function parseInstant(rawAt) {
   const parsed = typeof rawAt === 'string' && ISO_INSTANT.test(rawAt) ? Date.parse(rawAt) : Number.NaN;
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+export function isValidInventoryInstant(rawAt) {
+  const parsed = parseInstant(rawAt);
+  return Number.isFinite(parsed) && parsed >= MIN_INVENTORY_EPOCH && parsed <= MAX_INVENTORY_EPOCH;
 }
 
 export function resolveCanonicalInventoryId(merges, items, id) {
@@ -35,6 +42,18 @@ export function resolveCanonicalInventoryId(merges, items, id) {
     current = next;
   }
   return id;
+}
+
+export function resolveInventoryGroup(state, itemId, mergesOverride = null) {
+  const items = state[inventoryItems] ?? {};
+  const merges = mergesOverride ?? (state[inventoryMerges] ?? {});
+  const canonical = resolveCanonicalInventoryId(merges, items, itemId);
+  const groupIds = [];
+  for (const id of Object.keys(items)) {
+    if (resolveCanonicalInventoryId(merges, items, id) === canonical) groupIds.push(id);
+  }
+  groupIds.sort(compareCodeUnits);
+  return {canonicalId: canonical, groupIds};
 }
 
 function countOrder(effects, observations, entry, itemId) {
@@ -58,6 +77,142 @@ export function compareEvents(a, b) {
   const effectCmp = compareCodeUnits(a.effectId, b.effectId);
   if (effectCmp !== 0) return effectCmp;
   return compareCodeUnits(a.itemId, b.itemId);
+}
+
+/** Collect transitive dependency effectIds declared in domain-effects. */
+function dependencyEdges(effects) {
+  const memo = new Map();
+  function ancestorsOf(effectId, visiting = new Set()) {
+    if (memo.has(effectId)) return memo.get(effectId);
+    const result = new Set();
+    if (visiting.has(effectId)) return result;
+    visiting.add(effectId);
+    const record = effects?.[effectId];
+    const deps = Array.isArray(record?.dependencyEffectIds)
+      ? record.dependencyEffectIds
+      : Array.isArray(record?.command?.dependencyEffectIds)
+        ? record.command.dependencyEffectIds
+        : [];
+    for (const dep of deps) {
+      if (typeof dep !== 'string' || !dep || dep === effectId) continue;
+      result.add(dep);
+      for (const grand of ancestorsOf(dep, visiting)) {
+        if (grand !== effectId) result.add(grand);
+      }
+    }
+    visiting.delete(effectId);
+    memo.set(effectId, result);
+    return result;
+  }
+  return ancestorsOf;
+}
+
+/** Reduce a set of effectIds to its direct causal frontier (removing any ID
+ * that is already a transitive dependency of another ID in the set). */
+export function directCausalFrontier(state, effectIds) {
+  const unique = [...new Set(effectIds.filter(id => typeof id === 'string' && id.length > 0))].sort(compareCodeUnits);
+  if (unique.length <= 1) return unique;
+  const ancestorsOf = dependencyEdges(state['domain-effects'] ?? {});
+  const covered = new Set();
+  for (const id of unique) {
+    const ancestors = ancestorsOf(id);
+    for (const other of unique) {
+      if (other !== id && ancestors.has(other)) covered.add(other);
+    }
+  }
+  return unique.filter(id => !covered.has(id));
+}
+
+/** Order inventory events causally first (Kahn's algorithm over declared
+ * dependencyEffectIds), breaking concurrent ties by compareEvents. */
+export function buildInventoryTimeline(state, groupObs, groupTransfers) {
+  const events = [
+    ...groupObs.map(obs => ({
+      kind: 'count',
+      kindOrder: 0,
+      itemId: obs.itemId,
+      area: obs.area,
+      quantity: obs.quantity,
+      at: obs.at,
+      epoch: obs.epoch,
+      effectId: obs.effectId,
+      ...(obs.estimated ? {estimated: true} : {})
+    })),
+    ...groupTransfers.map(entry => ({
+      kind: 'transfer',
+      kindOrder: 1,
+      itemId: entry.itemId,
+      fromArea: entry.fromArea,
+      toArea: entry.toArea,
+      quantity: entry.quantity,
+      at: entry.at,
+      epoch: parseInstant(entry.at),
+      effectId: String(entry.effectId ?? '')
+    }))
+  ];
+  if (events.length <= 1) return events;
+
+  const byEffect = new Map();
+  for (const ev of events) {
+    if (ev.effectId) byEffect.set(ev.effectId, ev);
+  }
+  const ancestorsOf = dependencyEdges(state['domain-effects'] ?? {});
+  const inDegree = new Map(events.map(ev => [ev, 0]));
+  const dependents = new Map(events.map(ev => [ev, []]));
+  for (const ev of events) {
+    if (!ev.effectId) continue;
+    const ancestors = ancestorsOf(ev.effectId);
+    for (const ancId of ancestors) {
+      const ancEv = byEffect.get(ancId);
+      if (!ancEv || ancEv === ev) continue;
+      inDegree.set(ev, (inDegree.get(ev) ?? 0) + 1);
+      dependents.get(ancEv).push(ev);
+    }
+  }
+
+  const ready = events.filter(ev => inDegree.get(ev) === 0).sort(compareEvents);
+  const ordered = [];
+  const emitted = new Set();
+  while (ready.length) {
+    const next = ready.shift();
+    ordered.push(next);
+    emitted.add(next);
+    let added = false;
+    for (const dep of dependents.get(next) ?? []) {
+      const remaining = (inDegree.get(dep) ?? 1) - 1;
+      inDegree.set(dep, remaining);
+      if (remaining === 0) {
+        ready.push(dep);
+        added = true;
+      }
+    }
+    if (added) ready.sort(compareEvents);
+  }
+  if (ordered.length < events.length) {
+    const rest = events.filter(ev => !emitted.has(ev)).sort(compareEvents);
+    ordered.push(...rest);
+  }
+  return ordered;
+}
+
+/** Return the suffix of a sorted timeline starting at the latest clean all-area
+ * physical recount barrier (every area physically counted without interleaved
+ * transfers or estimated baselines). */
+export function sliceInventorySinceBarrier(timeline) {
+  const lastCountIdx = Object.fromEntries(inventoryAreas.map(area => [area, -1]));
+  let barrierIdx = -1;
+  for (let idx = 0; idx < timeline.length; idx++) {
+    const ev = timeline[idx];
+    if (ev.kind === 'transfer' || ev.estimated) {
+      for (const area of inventoryAreas) lastCountIdx[area] = -1;
+    } else {
+      lastCountIdx[ev.area] = idx;
+      if (inventoryAreas.every(area => lastCountIdx[area] !== -1)) {
+        barrierIdx = Math.min(...inventoryAreas.map(area => lastCountIdx[area]));
+      }
+    }
+  }
+  return barrierIdx === -1 ? timeline : timeline.slice(barrierIdx);
 }
 
 /** Return the winning static count record for a canonical item and area (no transfers). */
@@ -99,7 +254,8 @@ export function collectInventoryObservations(state, groupIds) {
       quantity: entry.quantity,
       at: entry.at,
       epoch: parseInstant(entry.at),
-      effectId: entry.effectId
+      effectId: entry.effectId,
+      ...(entry.estimated === true ? {estimated: true} : {})
     });
   }
   for (const [effectId, record] of Object.entries(effects)) {
@@ -136,9 +292,29 @@ export function collectInventoryObservations(state, groupIds) {
   return [...byEffect.values()];
 }
 
+/** Return the maximum timestamp epoch among all causal observations and
+ * transfers in an item's canonical group (or -Infinity if none). */
+export function latestCausalInventoryEpoch(state, itemId, mergesOverride = null, isCausalEffect = null) {
+  const {groupIds} = resolveInventoryGroup(state, itemId, mergesOverride);
+  const groupSet = new Set(groupIds);
+  let maxEpoch = Number.NEGATIVE_INFINITY;
+  for (const obs of collectInventoryObservations(state, groupIds)) {
+    if (isCausalEffect && !isCausalEffect(obs.effectId)) continue;
+    if (obs.epoch > maxEpoch) maxEpoch = obs.epoch;
+  }
+  for (const tx of Object.values(state[inventoryTransfers] ?? {})) {
+    if (!tx || !groupSet.has(tx.itemId)) continue;
+    if (isCausalEffect && !isCausalEffect(tx.effectId)) continue;
+    const epoch = parseInstant(tx.at);
+    if (epoch > maxEpoch) maxEpoch = epoch;
+  }
+  return maxEpoch;
+}
+
 export function projectInventory(state) {
   const items = state[inventoryItems] ?? {};
   const merges = state[inventoryMerges] ?? {};
+  const observations = state[inventoryObservations] ?? {};
   const transfersMap = state[inventoryTransfers] ?? {};
   const absorbed = new Map();
   const canonical = new Map();
@@ -163,48 +339,35 @@ export function projectInventory(state) {
           && isInventoryArea(entry.toArea) && entry.fromArea !== entry.toArea
           && Number.isSafeInteger(entry.quantity) && entry.quantity > 0);
       if (!groupTransfers.length) {
+        const estimatedAreas = [];
+        const counts = Object.fromEntries(inventoryAreas.flatMap(area => {
+          const win = selectWinningCount(state, id, mergedIds, area);
+          if (!win) return [];
+          if (observations[win.entry.effectId]?.estimated === true) estimatedAreas.push(area);
+          return [[area, win.entry.quantity]];
+        }));
         return {
           id,
           name: item.name,
-          counts: Object.fromEntries(inventoryAreas.flatMap(area => {
-            const win = selectWinningCount(state, id, mergedIds, area);
-            return win ? [[area, win.entry.quantity]] : [];
-          })),
+          counts,
+          ...(estimatedAreas.length ? {estimatedAreas} : {}),
           ...(mergedIds.length ? {mergedIds} : {})
         };
       }
 
-      const events = collectInventoryObservations(state, groupIds).map(obs => ({
-        kind: 'count',
-        kindOrder: 0,
-        itemId: obs.itemId,
-        area: obs.area,
-        quantity: obs.quantity,
-        epoch: obs.epoch,
-        effectId: obs.effectId
-      }));
-      for (const entry of groupTransfers) {
-        events.push({
-          kind: 'transfer',
-          kindOrder: 1,
-          itemId: entry.itemId,
-          fromArea: entry.fromArea,
-          toArea: entry.toArea,
-          quantity: entry.quantity,
-          at: entry.at,
-          epoch: parseInstant(entry.at),
-          effectId: String(entry.effectId ?? '')
-        });
-      }
-      events.sort(compareEvents);
+      const events = buildInventoryTimeline(state, collectInventoryObservations(state, groupIds), groupTransfers);
 
       const balances = {};
+      const countedAreas = new Set();
       const transfers = [];
       let openReconciliations = [];
       for (const event of events) {
         if (event.kind === 'count') {
           balances[event.area] = event.quantity;
-          openReconciliations = openReconciliations.filter(r => r.fromArea !== event.area);
+          if (!event.estimated) {
+            countedAreas.add(event.area);
+            openReconciliations = openReconciliations.filter(r => r.fromArea !== event.area);
+          }
           continue;
         }
         const available = balances[event.fromArea];
@@ -247,10 +410,12 @@ export function projectInventory(state) {
       const projectedCounts = Object.fromEntries(inventoryAreas.flatMap(area => (
         balances[area] !== undefined ? [[area, balances[area]]] : []
       )));
+      const estimatedAreas = inventoryAreas.filter(area => balances[area] !== undefined && !countedAreas.has(area));
       return {
         id,
         name: item.name,
         counts: projectedCounts,
+        ...(estimatedAreas.length ? {estimatedAreas} : {}),
         ...(mergedIds.length ? {mergedIds} : {}),
         ...(transfers.length ? {transfers} : {}),
         ...(openReconciliations.length ? {reconciliations: openReconciliations} : {})

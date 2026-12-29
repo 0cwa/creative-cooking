@@ -1,5 +1,5 @@
 import {isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryTransfers,resolveCanonicalInventoryId} from './inventory.mjs';
+import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryTransfers,isValidInventoryInstant,latestCausalInventoryEpoch,parseInstant,resolveCanonicalInventoryId} from './inventory.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {normalizedFrontiers} from '../authority/policy-baseline.mjs';
 import {isRecipeDocumentId} from './recipe-document.mjs';
@@ -29,7 +29,7 @@ const validAcquisition = (entry, itemIds) =>
   exact(entry,['shoppingItemId','itemId','area','quantity']) && itemIds.includes(entry.shoppingItemId) &&
   str(entry.itemId) && isInventoryArea(entry.area) && Number.isSafeInteger(entry.quantity) && entry.quantity>0;
 const date = v => str(v) && Number.isFinite(Date.parse(v));
-const isoInstant = v => str(v) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
+const isoInstant = v => str(v) && isValidInventoryInstant(v);
 const mutationFields={pantry:['name','preference','createdAt','updatedAt','removed'],recipe:['title','description','portions','ingredients','steps','stepIds','notes','createdAt','updatedAt','removed']};
 const jsonValue=v=>v===null || typeof v==='string' || typeof v==='boolean' || (typeof v==='number' && Number.isFinite(v)) || dense(v,jsonValue) || (v && typeof v==='object' && Object.getPrototypeOf(v)===Object.prototype && Object.values(v).every(jsonValue));
 const validMutation=m=>{if (!exact(m,['collection','id','field','value']) || !Object.hasOwn(mutationFields,m.collection) || !str(m.id) || !mutationFields[m.collection].includes(m.field) || !jsonValue(m.value)) return false; const {field,value}=m; if(field==='removed')return typeof value==='boolean';if(field==='createdAt'||field==='updatedAt')return date(value);if(field==='preference')return Number.isInteger(value)&&value>=1&&value<=5;if(field==='portions')return Number.isSafeInteger(value)&&value>0;if(['name','title'].includes(field))return str(value);if(field==='description')return typeof value==='string';if(field==='notes')return Array.isArray(value)&&value.every(x=>typeof x==='string');if(field==='ingredients'||field==='steps'||field==='stepIds')return Array.isArray(value);return false;};
@@ -277,7 +277,10 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
     const merges=isCausalEffect?Object.fromEntries(Object.entries(allMerges).filter(([,v])=>isCausalEffect(v?.effectId))):allMerges;
     const item=items[d.itemId];
     if(!item||!c.dependencyEffectIds.includes(item.effectId))throw Error('MISSING_DEPENDENCY');
-    if(!replaying&&resolveCanonicalInventoryId(merges,items,d.itemId)!==d.itemId)throw Error('CONFLICT');
+    if(!replaying){
+      if(resolveCanonicalInventoryId(merges,items,d.itemId)!==d.itemId)throw Error('CONFLICT');
+      if(parseInstant(d.at)<=latestCausalInventoryEpoch(doc.toJSON(),d.itemId,merges,isCausalEffect))throw Error('MALFORMED_COMMAND');
+    }
   }
   if(c.kind==='inventory-count'||c.kind==='shopping-item-create'&&d.inventory){
     const item=doc.getMap(inventoryItems).get(d.inventory?.itemId??d.itemId);
@@ -285,6 +288,9 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
     if(c.kind==='inventory-count'&&!replaying){
       const previous=doc.getMap(inventoryCounts).get(inventoryCountKey(d.itemId,d.area));
       if(previous&&!c.dependencyEffectIds.includes(previous.effectId))throw Error('MISSING_DEPENDENCY');
+      const allMerges=doc.getMap(inventoryMerges).toJSON();
+      const merges=isCausalEffect?Object.fromEntries(Object.entries(allMerges).filter(([,v])=>isCausalEffect(v?.effectId))):allMerges;
+      if(parseInstant(d.at)<=latestCausalInventoryEpoch(doc.toJSON(),d.itemId,merges,isCausalEffect))throw Error('MALFORMED_COMMAND');
     }
     if(d.inventory&&normalizeIngredientName(item.name)!==d.name)throw Error('MALFORMED_COMMAND');
   }

@@ -1,6 +1,8 @@
 import {createShoppingRecipeSourceVerifier} from './shopping-recipe-source.mjs';
 import {createSourceVerifier} from './source-proof.mjs';
 import {validate} from '../domain/registry.mjs';
+import {parseInstant} from '../domain/inventory.mjs';
+const MAX_FUTURE_IMPORT_SKEW_MS=24*60*60*1000;
 // Seals real Loro updates with the exact source-policy ancestry authenticated in
 // a v2 envelope, then commits document, outbound bytes and provenance together.
 const cookingKinds=new Set(['recipe-create','recipe-field','recipe-ingredient-add','recipe-ingredient-field','recipe-step-add','recipe-step-field','pantry-create','pantry-field','inventory-item-create','inventory-count','inventory-item-merge','inventory-transfer','shopping-list-create','shopping-cycle-start','shopping-item-put','shopping-item-create','shopping-item-field','shopping-list-field','purchase','purchase-correction']);
@@ -66,6 +68,7 @@ export async function importCookingWithPolicy({runtime,service,item,recipeCatalo
  const alreadyApplied=must(await runtime.storage.getInboxApplication(s.scopeId,item.itemId));
  for(const policyHash of h.disclosurePolicyHashes)await service.validateStored(policyHash,context);
  const {command,update:encodedUpdate}=decodeCookingPayload(opened);runtime.assertRecipeCommand(command);
+ if(command.kind.startsWith('inventory-')&&parseInstant(command.data.at)>Date.now()+MAX_FUTURE_IMPORT_SKEW_MS)throw Error('MALFORMED_COMMAND');
  if(command.data.recipeSource && recipeCatalogVersion!==1)throw Error('UNSUPPORTED_VERSION');
  if((h.version===2||h.version===4&&!h.disclosureIncomplete)&&(record?.policyHash??null)!==h.disclosurePolicyHash&&!alreadyApplied){const staged=must(await runtime.storage.listStagedInbox(s.scopeId)).find(x=>x.itemId===item.itemId);if(!staged||!same(Array.from(staged.bytes),Array.from(item.bytes)))throw Error('STAGED_BYTES_MISMATCH');must(await runtime.storage.markDisclosurePending(auth.expectedAuthority,item.itemId,item.bytes,h.authorDevice));return {status:'pending',reason:'POLICY_GOVERNANCE_UNPROVEN',itemId:item.itemId};}
  const applied=alreadyApplied;if(applied){const source=must(await runtime.storage.readDisclosureSource(s.scopeId,command.effectId));if(!source||source.commandId!==command.commandId||!same(source.policyHashes,h.disclosurePolicyHashes)||!same(Array.from(source.envelope),Array.from(item.bytes)))throw Error('CORRUPT');return {outcome:applied.outcome,replayed:true};}

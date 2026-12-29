@@ -103,7 +103,17 @@ export function useLoroContentRuntime(state:PersistedState,setState:Dispatch<Set
     if(personalChanged)await executeAction(runtime,workspace.sequences,actionId,commands);
     else await executeHousehold(actionId,commands,recipeId);
    }
-   actionIds.current.delete(key);committed.current=target;
+   actionIds.current.delete(key);
+   if(inventoryChanged&&current.current===target){
+    const {inventory}=await readCooking(workspace);
+    const next={...target,inventory};
+    projection.current={generation:projection.current.generation+1,replaced:current.current};
+    committed.current=next;
+    current.current=next;
+    setState(next);
+   }else{
+    committed.current=target;
+   }
   };
   await unresolved.current();unresolved.current=null;
  },[workspace,executeHousehold]);
