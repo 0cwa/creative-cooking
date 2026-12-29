@@ -436,6 +436,7 @@ export function buyAgainFromPantry(
   const listed = next.items.some((item) => (
     item.listId === list.id
     && !item.removedAt
+    && !item.inventory
     && item.purchaseCycleId === list.currentCycleId
     && item.purchasedCycleId !== list.currentCycleId
     && pantryPreferenceKey(item.name) === key

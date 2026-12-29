@@ -133,6 +133,7 @@ type AppStateApi = PersistedState & {
   deleteRecipe(id: string): void;
   recordInventoryCount(itemId: string | null, name: string, area: InventoryArea, quantity: number): void;
   addInventoryNeed(itemId: string, area: InventoryArea, quantity: number): void;
+  mergeInventoryItems(fromItemId: string, intoItemId: string, counts?: Partial<Record<InventoryArea, number>>): void;
   createShoppingList(input: NewShoppingList): void;
   addShoppingItems(listId: string, inputs: NewShoppingItem[]): void | Promise<void>;
   updateShoppingItem(id: string, patch: { name: string; displayQuantity?: string; displayUnit?: string }): void;
@@ -405,8 +406,10 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
     updateAppState((current) => ({ ...current, recipes: current.recipes.filter((recipe) => recipe.id !== id) }));
   }, [ensureSharedEditAllowed, updateAppState]);
 
+  const inventoryPilotEnabled = process.env.EXPO_PUBLIC_HOUSEHOLD_INVENTORY_PILOT === '1';
+
   const recordInventoryCount = useCallback((itemId: string | null, name: string, area: InventoryArea, quantity: number) => {
-    if (!ensureSharedEditAllowed()) return;
+    if (!inventoryPilotEnabled || !ensureSharedEditAllowed()) return;
     const id = itemId ?? randomUUID();
     updateAppState((current) => {
       const inventory = current.inventory ?? [];
@@ -417,19 +420,20 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
           : [...inventory, { id, name, counts: { [area]: quantity } }]
       };
     });
-  }, [ensureSharedEditAllowed, updateAppState]);
+  }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
 
   const addInventoryNeed = useCallback((itemId: string, area: InventoryArea, quantity: number) => {
-    if (!ensureSharedEditAllowed()) return;
+    if (!inventoryPilotEnabled || !ensureSharedEditAllowed()) return;
     const at = new Date().toISOString();
     const id = `shopping-item-${randomUUID()}`;
     const newList = { id: `shopping-list-${randomUUID()}`, cycleId: `shopping-cycle-${randomUUID()}`, name: 'Shopping list', at };
     updateAppState((current) => {
       const item = current.inventory?.find(item => item.id === itemId);
       if (!item) return current;
+      const relatedIds = new Set([item.id, ...(item.mergedIds ?? [])]);
       let shopping = current.shopping;
       const list = shopping.lists.find(list => !list.removedAt);
-      if (shopping.items.some(need => !need.removedAt && need.inventory?.itemId === itemId
+      if (shopping.items.some(need => !need.removedAt && need.inventory && relatedIds.has(need.inventory.itemId)
         && need.inventory.area === area && shopping.lists.some(list => list.id === need.listId && !list.removedAt))) return current;
       if (!list) shopping = createShoppingListCommand(shopping, newList);
       return {
@@ -439,7 +443,38 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
         }])
       };
     });
-  }, [ensureSharedEditAllowed, updateAppState]);
+  }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
+
+  const mergeInventoryItems = useCallback((
+    fromItemId: string,
+    intoItemId: string,
+    counts?: Partial<Record<InventoryArea, number>>
+  ) => {
+    if (!inventoryPilotEnabled || !ensureSharedEditAllowed() || fromItemId === intoItemId) return;
+    updateAppState((current) => {
+      const inventory = current.inventory ?? [];
+      const fromItem = inventory.find(item => item.id === fromItemId);
+      const intoItem = inventory.find(item => item.id === intoItemId);
+      if (!fromItem || !intoItem) return current;
+      const mergedIds = [...new Set([
+        ...(intoItem.mergedIds ?? []),
+        fromItem.id,
+        ...(fromItem.mergedIds ?? [])
+      ])].filter(id => id !== intoItem.id).sort();
+      const nextCounts = { ...intoItem.counts };
+      if (counts) {
+        for (const area of ['pantry', 'garage'] as const) {
+          if (counts[area] !== undefined) nextCounts[area] = counts[area];
+        }
+      }
+      return {
+        ...current,
+        inventory: inventory
+          .filter(item => item.id !== fromItemId)
+          .map(item => item.id === intoItemId ? { ...item, counts: nextCounts, mergedIds } : item)
+      };
+    });
+  }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
 
   const createShoppingList = useCallback((input: NewShoppingList) => {
     if (!ensureSharedEditAllowed()) return;
@@ -504,25 +539,32 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
     if (inputs.some(item=>item.recipeId&&(content.canLinkRecipeShopping===false||content.separateRecipeIds?.includes(item.recipeId)))) {
       throw Error('Adding ingredients from this recipe is not available yet. You can add items manually.');
     }
+    if (!inventoryPilotEnabled && inputs.some(item => item.inventory)) return;
     updateAppState((current) => ({ ...current, shopping: appendShoppingItems(current.shopping, listId, inputs) }));
   }, [beginWorkspaceTransition, content.canLinkRecipeShopping, content.recoverShoppingCopy, content.saveShoppingCopy, content.separateRecipeIds, ensureSharedEditAllowed,
-    flushCurrentWorkspace, refreshSharedCooking, updateAppState]);
+    flushCurrentWorkspace, inventoryPilotEnabled, refreshSharedCooking, updateAppState]);
 
   const updateShoppingItem = useCallback((id: string, patch: { name: string; displayQuantity?: string; displayUnit?: string }) => {
     if (!ensureSharedEditAllowed()) return;
-    updateAppState((current) => ({
-      ...current,
-      shopping: updateShoppingItemCommand(current.shopping, id, patch, new Date().toISOString())
-    }));
-  }, [ensureSharedEditAllowed, updateAppState]);
+    updateAppState((current) => {
+      if (!inventoryPilotEnabled && current.shopping.items.find((item) => item.id === id)?.inventory) return current;
+      return {
+        ...current,
+        shopping: updateShoppingItemCommand(current.shopping, id, patch, new Date().toISOString())
+      };
+    });
+  }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
 
   const removeShoppingItem = useCallback((id: string) => {
     if (!ensureSharedEditAllowed()) return;
-    updateAppState((current) => ({
-      ...current,
-      shopping: removeShoppingItemCommand(current.shopping, id, new Date().toISOString())
-    }));
-  }, [ensureSharedEditAllowed, updateAppState]);
+    updateAppState((current) => {
+      if (!inventoryPilotEnabled && current.shopping.items.find((item) => item.id === id)?.inventory) return current;
+      return {
+        ...current,
+        shopping: removeShoppingItemCommand(current.shopping, id, new Date().toISOString())
+      };
+    });
+  }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
 
   const removeShoppingList = useCallback((id: string) => {
     if (!ensureSharedEditAllowed()) return;
@@ -534,11 +576,14 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
 
   const setShoppingItemChecked = useCallback((id: string, cycleId: string, checked: boolean) => {
     if (!ensureSharedEditAllowed()) return;
-    updateAppState((current) => ({
-      ...current,
-      shopping: setShoppingItemCheckedCommand(current.shopping, id, cycleId, checked, new Date().toISOString())
-    }));
-  }, [ensureSharedEditAllowed, updateAppState]);
+    updateAppState((current) => {
+      if (!inventoryPilotEnabled && current.shopping.items.find((item) => item.id === id)?.inventory) return current;
+      return {
+        ...current,
+        shopping: setShoppingItemCheckedCommand(current.shopping, id, cycleId, checked, new Date().toISOString())
+      };
+    });
+  }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
 
   const startNewPurchaseCycle = useCallback((listId: string, cycleId: string) => {
     if (!ensureSharedEditAllowed()) return;
@@ -557,6 +602,14 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
   ) => {
     if (!ensureSharedEditAllowed()) return;
     updateAppState((current) => {
+      if (!inventoryPilotEnabled && current.shopping.items.some((item) => (
+        item.listId === listId
+        && !item.removedAt
+        && item.purchaseCycleId === cycleId
+        && item.checked
+        && item.purchasedCycleId !== cycleId
+        && item.inventory
+      ))) return current;
       const purchase = applyShoppingPurchase(current.shopping, current.pantry, {
         id: purchaseId,
         listId,
@@ -567,7 +620,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       if (!purchase.applied) return current;
       return { ...current, shopping: purchase.shopping, pantry: purchase.pantry };
     });
-  }, [ensureSharedEditAllowed, updateAppState]);
+  }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
 
   const buyAgainPantryItem = useCallback((id: string) => {
     if (!ensureSharedEditAllowed()) return null;
@@ -714,6 +767,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       deleteRecipe,
       recordInventoryCount,
       addInventoryNeed,
+      mergeInventoryItems,
       createShoppingList,
       addShoppingItems,
       updateShoppingItem,
@@ -762,6 +816,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       deleteRecipe,
       recordInventoryCount,
       addInventoryNeed,
+      mergeInventoryItems,
       createShoppingList,
       addShoppingItems,
       updateShoppingItem,

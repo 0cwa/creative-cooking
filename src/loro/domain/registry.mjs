@@ -1,5 +1,5 @@
 import {isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems} from './inventory.mjs';
+import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges} from './inventory.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {normalizedFrontiers} from '../authority/policy-baseline.mjs';
 import {isRecipeDocumentId} from './recipe-document.mjs';
@@ -104,6 +104,10 @@ export function validate(c) {
       if(!exact(d,['itemId','area','quantity','author','at'])||!str(d.itemId)||!isInventoryArea(d.area)||
          !Number.isSafeInteger(d.quantity)||d.quantity<0||!str(d.author)||!date(d.at))fail();
       break;
+    case 'inventory-item-merge':
+      if(!exact(d,['fromItemId','intoItemId','author','at'])||!str(d.fromItemId)||!str(d.intoItemId)||
+         d.fromItemId===d.intoItemId||!str(d.author)||!date(d.at))fail();
+      break;
     case 'pantry-create':
       if (!exact(d,['itemId','name','preference','at','author']) || !str(d.itemId) || !str(d.name) || !Number.isInteger(d.preference) || d.preference<1 || d.preference>5 || !date(d.at) || !str(d.author)) fail();
       break;
@@ -175,6 +179,8 @@ function domainOperations(input) {
       return [{container:inventoryItems,key:d.itemId,value:{name:d.name,effectId:c.effectId}}];
     case 'inventory-count':
       return [{container:inventoryCounts,key:inventoryCountKey(d.itemId,d.area),value:{quantity:d.quantity,effectId:c.effectId}}];
+    case 'inventory-item-merge':
+      return [{container:inventoryMerges,key:d.fromItemId,value:{intoItemId:d.intoItemId,effectId:c.effectId}}];
     case 'pantry-create': return [{container:'pantry-index',key:d.itemId,value:c.effectId},...Object.entries({name:d.name,preference:d.preference,createdAt:d.at,updatedAt:d.at}).map(([key,value])=>({container:mapName('pantry',d.itemId),key,value}))];
     case 'pantry-field': return [{container:mapName('pantry',d.itemId),key:d.field,value:d.value},{container:fieldHead('pantry',d.itemId,d.field),key:'effect',value:c.effectId}];
     case 'chef-proposal-create': return [{container:proposalMapName(d.conversationId,d.proposalId),key:'proposal',value:{toolName:d.toolName,arguments:d.arguments,status:'pending',createdAt:d.createdAt,effectId:c.effectId}}];
@@ -245,6 +251,11 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
     const previous=doc.getMap(fieldHead(kind,id,d.field)).get('effect');if(previous && !c.dependencyEffectIds.includes(previous)) throw new Error('MISSING_DEPENDENCY');
   }
   if(c.kind==='inventory-item-create'&&doc.getMap(inventoryItems).get(d.itemId))throw Error('CONFLICT');
+  if(c.kind==='inventory-item-merge'){
+    const from=doc.getMap(inventoryItems).get(d.fromItemId),into=doc.getMap(inventoryItems).get(d.intoItemId);
+    if(!from||!into||!c.dependencyEffectIds.includes(from.effectId)||!c.dependencyEffectIds.includes(into.effectId))throw Error('MISSING_DEPENDENCY');
+    if(!importing&&!replaying&&(doc.getMap(inventoryMerges).get(d.fromItemId)||doc.getMap(inventoryMerges).get(d.intoItemId)))throw Error('CONFLICT');
+  }
   if(c.kind==='inventory-count'||c.kind==='shopping-item-create'&&d.inventory){
     const item=doc.getMap(inventoryItems).get(d.inventory?.itemId??d.itemId);
     if(!item||!c.dependencyEffectIds.includes(item.effectId))throw Error('MISSING_DEPENDENCY');

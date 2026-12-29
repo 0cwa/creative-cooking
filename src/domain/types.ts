@@ -52,6 +52,7 @@ export type InventoryItem = {
   id: string;
   name: string;
   counts: Partial<Record<InventoryArea, number>>;
+  mergedIds?: string[];
 };
 
 export type InventoryAcquisition = InventoryDestination & {

@@ -17,7 +17,7 @@ export default function PantryScreen() {
   useAppTheme();
   const router = useRouter();
   const {
-    pantry, shopping, inventory, addPantryItems, removePantryItem, setPantryPreference, buyAgainPantryItem,
+    pantry, shopping, addPantryItems, removePantryItem, setPantryPreference, buyAgainPantryItem,
     contentWorkspaceName, localPersistenceStatus, canEditSharedContent
   } = useAppState();
   const [notice, setNotice] = useState('');
@@ -67,7 +67,7 @@ export default function PantryScreen() {
         <Text testID="pantry-local-persistence-status" accessibilityLiveRegion="polite" style={styles.localPersistenceStatus}>
           {localPersistenceStatus === 'saving' ? 'Saving locally' : localPersistenceStatus === 'error' ? 'Local save failed' : 'Saved locally'}
         </Text>
-        {(process.env.EXPO_PUBLIC_HOUSEHOLD_INVENTORY_PILOT === '1' || !!inventory?.length) && (
+        {process.env.EXPO_PUBLIC_HOUSEHOLD_INVENTORY_PILOT === '1' && (
           <Pressable accessibilityRole="button" onPress={() => router.push('/inventory')} style={[styles.browseButton, styles.inventoryButton]}>
             <Text style={styles.browseButtonText}>Household inventory</Text>
           </Pressable>
