@@ -1,5 +1,5 @@
 import {isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges} from './inventory.mjs';
+import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,resolveCanonicalInventoryId} from './inventory.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {normalizedFrontiers} from '../authority/policy-baseline.mjs';
 import {isRecipeDocumentId} from './recipe-document.mjs';
@@ -252,9 +252,16 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
   }
   if(c.kind==='inventory-item-create'&&doc.getMap(inventoryItems).get(d.itemId))throw Error('CONFLICT');
   if(c.kind==='inventory-item-merge'){
-    const from=doc.getMap(inventoryItems).get(d.fromItemId),into=doc.getMap(inventoryItems).get(d.intoItemId);
+    const items=doc.getMap(inventoryItems).toJSON(),merges=doc.getMap(inventoryMerges).toJSON();
+    const from=items[d.fromItemId],into=items[d.intoItemId];
     if(!from||!into||!c.dependencyEffectIds.includes(from.effectId)||!c.dependencyEffectIds.includes(into.effectId))throw Error('MISSING_DEPENDENCY');
-    if(!importing&&!replaying&&(doc.getMap(inventoryMerges).get(d.fromItemId)||doc.getMap(inventoryMerges).get(d.intoItemId)))throw Error('CONFLICT');
+    if(normalizeIngredientName(from.name).toLocaleLowerCase()!==normalizeIngredientName(into.name).toLocaleLowerCase())throw Error('MALFORMED_COMMAND');
+    if(!replaying){
+      const previous=merges[d.fromItemId];
+      if(previous&&!c.dependencyEffectIds.includes(previous.effectId))throw Error('MISSING_DEPENDENCY');
+    }
+    if(!importing&&!replaying&&(resolveCanonicalInventoryId(merges,items,d.fromItemId)!==d.fromItemId||
+       resolveCanonicalInventoryId(merges,items,d.intoItemId)!==d.intoItemId))throw Error('CONFLICT');
   }
   if(c.kind==='inventory-count'||c.kind==='shopping-item-create'&&d.inventory){
     const item=doc.getMap(inventoryItems).get(d.inventory?.itemId??d.itemId);

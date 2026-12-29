@@ -24,10 +24,26 @@ export function resolveCanonicalInventoryId(merges, items, id) {
   return id;
 }
 
+function countOrder(effects, entry, itemId) {
+  const at = typeof effects?.[entry?.effectId]?.command?.data?.at === 'string'
+    ? effects[entry.effectId].command.data.at
+    : '';
+  const effectId = typeof entry?.effectId === 'string' ? entry.effectId : '';
+  return [at, effectId, itemId];
+}
+
+function compareOrder(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return a[i].localeCompare(b[i]);
+  }
+  return 0;
+}
+
 export function projectInventory(state) {
   const items = state[inventoryItems] ?? {};
   const counts = state[inventoryCounts] ?? {};
   const merges = state[inventoryMerges] ?? {};
+  const effects = state['domain-effects'] ?? {};
   const absorbed = new Map();
   const canonical = new Map();
   for (const id of Object.keys(items)) {
@@ -43,15 +59,27 @@ export function projectInventory(state) {
     .filter(([id]) => canonical.get(id) === id)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([id, item]) => {
-      const mergedIds = absorbed.get(id)?.sort();
+      const mergedIds = absorbed.get(id)?.sort() ?? [];
       return {
         id,
         name: item.name,
         counts: Object.fromEntries(inventoryAreas.flatMap(area => {
-          const count = counts[inventoryCountKey(id, area)];
-          return count ? [[area, count.quantity]] : [];
+          const direct = counts[inventoryCountKey(id, area)];
+          if (direct) return [[area, direct.quantity]];
+          let fallback = null;
+          let fallbackOrder = null;
+          for (const aliasId of mergedIds) {
+            const entry = counts[inventoryCountKey(aliasId, area)];
+            if (!entry) continue;
+            const order = countOrder(effects, entry, aliasId);
+            if (!fallbackOrder || compareOrder(order, fallbackOrder) > 0) {
+              fallback = entry;
+              fallbackOrder = order;
+            }
+          }
+          return fallback ? [[area, fallback.quantity]] : [];
         })),
-        ...(mergedIds?.length ? {mergedIds} : {})
+        ...(mergedIds.length ? {mergedIds} : {})
       };
     });
 }

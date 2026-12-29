@@ -104,10 +104,16 @@ export default function ShoppingScreen() {
     : [];
   const checkedItems = selectedList
     ? activeItems.filter((item) => item.checked && item.purchaseCycleId === selectedList.currentCycleId
-      && item.purchasedCycleId !== selectedList.currentCycleId)
+      && item.purchasedCycleId !== selectedList.currentCycleId
+      && (inventoryPilotEnabled || !item.inventory))
     : [];
   const hasInventoryPurchases = checkedItems.some(item => item.inventory);
-  const blockedInventoryPurchase = !inventoryPilotEnabled && hasInventoryPurchases;
+  const skippedInventoryChecked = !inventoryPilotEnabled && !!selectedList && activeItems.some((item) => (
+    item.inventory && item.checked && item.purchaseCycleId === selectedList.currentCycleId
+      && item.purchasedCycleId !== selectedList.currentCycleId
+  ));
+  const listHasInventoryNeeds = activeItems.some(item => !!item.inventory);
+  const pilotBlockedListAction = !inventoryPilotEnabled && listHasInventoryNeeds;
   const existingSourceRefs = new Set(activeItems
     .filter((item) => item.recipeId && item.ingredientId)
     .map((item) => `${item.recipeId}\0${item.ingredientId}`));
@@ -218,7 +224,7 @@ export default function ShoppingScreen() {
   };
 
   const purchaseChecked = () => {
-    if (!selectedList || !checkedItems.length || blockedInventoryPurchase) return;
+    if (!selectedList || !checkedItems.length) return;
     const inventoryQuantities: Record<string, number> = {};
     for (const item of checkedItems) {
       if (!item.inventory) continue;
@@ -241,14 +247,14 @@ export default function ShoppingScreen() {
   };
 
   const beginNewCycle = () => {
-    if (!selectedList) return;
+    if (!selectedList || pilotBlockedListAction) return;
     startNewPurchaseCycle(selectedList.id, newId('shopping-cycle'));
     setPurchaseQuantities({});
     setMessage('A new purchase cycle has started.');
   };
 
   const removeList = () => {
-    if (!selectedList) return;
+    if (!selectedList || pilotBlockedListAction) return;
     if (!confirmListRemoval) {
       setConfirmListRemoval(true);
       return;
@@ -328,7 +334,8 @@ export default function ShoppingScreen() {
                 <Text style={styles.sectionTitle}>{selectedList.name}</Text>
                 <Text style={styles.muted}>{activeItems.length} {activeItems.length === 1 ? 'item' : 'items'} · purchase cycle active</Text>
               </View>
-              <Pressable accessibilityRole="button" onPress={removeList} style={styles.textButton}>
+              <Pressable accessibilityRole="button" disabled={pilotBlockedListAction} onPress={removeList}
+                style={[styles.textButton, pilotBlockedListAction && styles.disabledAction]}>
                 <Text style={styles.removeText}>{confirmListRemoval ? 'Confirm remove list' : 'Remove list'}</Text>
               </Pressable>
             </View>
@@ -425,17 +432,20 @@ export default function ShoppingScreen() {
                 </View>
               );
             })}
-            {blockedInventoryPurchase && (
-              <Text style={styles.muted}>Inventory purchases are disabled while the household inventory pilot is off.</Text>
+            {skippedInventoryChecked && (
+              <Text style={styles.muted}>Checked inventory needs are skipped while the household inventory pilot is off.</Text>
+            )}
+            {pilotBlockedListAction && (
+              <Text style={styles.muted}>This list includes household inventory needs. Removing the list or starting a new cycle requires the household inventory pilot.</Text>
             )}
             <View style={styles.cycleActions}>
               {!!checkedItems.length && (
-                <Pressable accessibilityRole="button" disabled={blockedInventoryPurchase} onPress={purchaseChecked}
-                  style={[styles.primaryAction, blockedInventoryPurchase && styles.disabledAction]}>
+                <Pressable accessibilityRole="button" onPress={purchaseChecked} style={styles.primaryAction}>
                   <Text style={styles.primaryActionText}>{hasInventoryPurchases ? 'Record checked purchases' : 'Add checked to Pantry'} ({checkedItems.length})</Text>
                 </Pressable>
               )}
-              <Pressable accessibilityRole="button" onPress={beginNewCycle} style={styles.secondaryAction}>
+              <Pressable accessibilityRole="button" disabled={pilotBlockedListAction} onPress={beginNewCycle}
+                style={[styles.secondaryAction, pilotBlockedListAction && styles.disabledAction]}>
                 <Text style={styles.secondaryActionText}>Start new purchase cycle</Text>
               </Pressable>
             </View>

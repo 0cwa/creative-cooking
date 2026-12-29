@@ -458,8 +458,10 @@ export function applyShoppingPurchase(
   state: ShoppingState,
   pantry: PantryItem[],
   command: PurchaseShoppingItems,
-  memory: PantryPreferenceMemory = {}
+  memory: PantryPreferenceMemory = {},
+  options: { includeInventory?: boolean } = {}
 ): ShoppingPurchaseResult {
+  const includeInventory = options.includeInventory ?? true;
   if (state.purchases.some((purchase) => purchase.id === command.id)) {
     return { shopping: state, pantry, applied: false, pantryAdded: 0 };
   }
@@ -470,6 +472,7 @@ export function applyShoppingPurchase(
   const eligible = state.items.filter((item) => (
     item.listId === command.listId
     && !item.removedAt
+    && (includeInventory || !item.inventory)
     && item.purchaseCycleId === command.purchaseCycleId
     && item.checked
     && item.purchasedCycleId !== command.purchaseCycleId
