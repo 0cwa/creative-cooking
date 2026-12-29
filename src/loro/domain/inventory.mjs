@@ -197,22 +197,23 @@ export function buildInventoryTimeline(state, groupObs, groupTransfers) {
     const hops = ancestorMergeHops(merges, items, ev.itemId);
     if (!hops.length) continue;
     const evAncestors = ev.effectId ? ancestorsOf(ev.effectId) : new Set();
-    const evSeeded = effects[ev.effectId]?.version === 3 || !Number.isFinite(ev.epoch);
     for (const hop of hops) {
       const mergeMarker = effects[hop.effectId];
-      const mergeSeeded = mergeMarker?.version === 3;
-      const mergeEpoch = mergeSeeded
-        ? Number.POSITIVE_INFINITY
-        : parseInstant(mergeMarker?.command?.data?.at);
-      if (mergeSeeded ? !evSeeded : ev.epoch > mergeEpoch) continue;
+      // Skip seeded merges: a v4 seed already projected the winning counts and
+      // does not retain merge timestamps, so post-merge counts on absorbed
+      // aliases must keep their recorded timestamps after reseeding.
+      if (!mergeMarker || mergeMarker.version === 3) continue;
+      const mergeEpoch = parseInstant(mergeMarker.command?.data?.at);
+      if (ev.epoch > mergeEpoch) continue;
       const targetCounts = countsByItemArea.get(inventoryCountKey(hop.intoId, ev.area)) ?? [];
+      let latestTarget = null;
       for (const targetEv of targetCounts) {
         if (targetEv === ev) continue;
         if (targetEv.effectId && evAncestors.has(targetEv.effectId)) continue;
-        const targetSeeded = effects[targetEv.effectId]?.version === 3 || !Number.isFinite(targetEv.epoch);
-        if (mergeSeeded ? !targetSeeded : targetEv.epoch > mergeEpoch) continue;
-        addEdge(ev, targetEv);
+        if (targetEv.epoch > mergeEpoch) continue;
+        if (!latestTarget || compareEvents(targetEv, latestTarget) > 0) latestTarget = targetEv;
       }
+      if (latestTarget) addEdge(ev, latestTarget);
     }
   }
 

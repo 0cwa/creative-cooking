@@ -694,4 +694,36 @@ test('S2, S3, S4, S6, S7: merges preserve counts, transfer deps stay bounded pas
  const afterCorrected=planInventoryAction({doc:fastDoc,before:projectLocalCooking(fastDoc).inventory,after:[{...projectLocalCooking(fastDoc).inventory[0],counts:{pantry:7}}],actionId:'f-fix',author:'a',at:nowAt});
  commit(fastDoc,afterCorrected);
  assert.deepEqual(projectLocalCooking(fastDoc).inventory[0].counts,{pantry:7});
+
+ // B1: v4 seed preserves a post-merge offline count on an absorbed alias when an open reconciliation exists.
+ const b1Base=new LoroDoc();b1Base.setPeerId('146');
+ commit(b1Base,planInventoryAction({doc:b1Base,before:[],after:[{id:'b1-a',name:'Rice',counts:{pantry:5,garage:1}}],actionId:'b1-a0',author:'a',at:'2026-01-01T10:00:00.000Z'}));
+ commit(b1Base,planInventoryAction({doc:b1Base,before:projectLocalCooking(b1Base).inventory,after:[...projectLocalCooking(b1Base).inventory,{id:'b1-b',name:'Rice',counts:{pantry:3}}],actionId:'b1-b0',author:'b',at:'2026-01-01T10:01:00.000Z'}));
+ // Peer 3 forks BEFORE the merge and later counts B pantry = 9 at 10:10.
+ const b1Peer3=b1Base.fork();b1Peer3.setPeerId('149');
+ // Merge B -> A at 10:05 (keeping 5/1).
+ const b1BeforeMerge=projectLocalCooking(b1Base).inventory;
+ commit(b1Base,planInventoryAction({doc:b1Base,before:b1BeforeMerge,after:[{...b1BeforeMerge[0],counts:{pantry:5,garage:1},mergedIds:['b1-b']}],actionId:'b1-m',author:'a',at:'2026-01-01T10:05:00.000Z'}));
+ // Two offline peers each move 1 from garage -> pantry (one applies, one stays open insufficient-stock).
+ const b1Peer1=b1Base.fork();b1Peer1.setPeerId('147');
+ const b1Peer2=b1Base.fork();b1Peer2.setPeerId('148');
+ const b1m1=projectLocalCooking(b1Peer1).inventory;
+ commit(b1Peer1,planInventoryAction({doc:b1Peer1,before:b1m1,after:[{...b1m1[0],counts:{pantry:6,garage:0},transfers:[{id:'b1-tx1',itemId:'b1-a',fromArea:'garage',toArea:'pantry',quantity:1,at:'2026-01-01T10:06:00.000Z',status:'applied'}]}],actionId:'b1-t1',author:'a',at:'2026-01-01T10:06:00.000Z'}));
+ const b1m2=projectLocalCooking(b1Peer2).inventory;
+ commit(b1Peer2,planInventoryAction({doc:b1Peer2,before:b1m2,after:[{...b1m2[0],counts:{pantry:6,garage:0},transfers:[{id:'b1-tx2',itemId:'b1-a',fromArea:'garage',toArea:'pantry',quantity:1,at:'2026-01-01T10:07:00.000Z',status:'applied'}]}],actionId:'b1-t2',author:'b',at:'2026-01-01T10:07:00.000Z'}));
+ // Peer 3 counts B pantry = 9 at 10:10 (after merge and transfers).
+ const b1m3=projectLocalCooking(b1Peer3).inventory;
+ commit(b1Peer3,planInventoryAction({doc:b1Peer3,before:b1m3,after:b1m3.map(x=>x.id==='b1-b'?{...x,counts:{pantry:9}}:x),actionId:'b1-c3',author:'c',at:'2026-01-01T10:10:00.000Z'}));
+ b1Base.import(b1Peer1.export({mode:'snapshot'}));
+ b1Base.import(b1Peer2.export({mode:'snapshot'}));
+ b1Base.import(b1Peer3.export({mode:'snapshot'}));
+ const b1Live=projectLocalCooking(b1Base).inventory[0];
+ assert.deepEqual(b1Live.counts,{pantry:9,garage:0});
+ assert.equal(b1Live.reconciliations?.length,1);
+ const b1Seed=projectCurrentSeed({LoroDoc,source:b1Base.export({mode:'snapshot'}),seedId:'s-b1',peerId:'150',includeLocalMapping:true,schemaVersion:4});
+ verifyCurrentSeed({LoroDoc,snapshot:b1Seed.snapshot,seed:b1Seed,schemaVersion:4,requireComplete:true});
+ const b1SeededDoc=new LoroDoc();b1SeededDoc.import(b1Seed.snapshot);
+ const b1Seeded=projectLocalCooking(b1SeededDoc).inventory[0];
+ assert.deepEqual(b1Seeded.counts,b1Live.counts);
+ assert.equal(b1Seeded.reconciliations?.length,1);
 });
