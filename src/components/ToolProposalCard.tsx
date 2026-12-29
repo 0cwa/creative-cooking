@@ -8,7 +8,7 @@ import type { ChefToolProposal } from '@/domain/types';
 
 type Props = {
   proposal: ChefToolProposal;
-  onApply(): Promise<'applied' | 'queued' | false>;
+  onApply?: () => Promise<'applied' | 'queued' | false>;
 };
 
 export function ToolProposalCard({ proposal, onApply }: Props) {
@@ -84,29 +84,33 @@ export function ToolProposalCard({ proposal, onApply }: Props) {
             <Text style={styles.previewButtonText}>{expanded ? 'Hide preview' : 'Preview recipe'}</Text>
           </Pressable>
         ) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={applied ? `${presentation.actionLabel} applied` : presentation.actionLabel}
-          accessibilityState={{ disabled: applied || applying || waitingForSync }}
-          disabled={applied || applying || waitingForSync}
-          onPress={() => {
-            if (applying || applied || waitingForSync) return;
-            setApplyError(null);
-            setApplying(true);
-            void onApply().then((result) => {
-              if (result === 'queued') setWaitingForSync(true);
-              if (result === false) setWaitingForSync(false);
-            }).catch((error) => {
-              setWaitingForSync(false);
-              setApplyError(error instanceof Error ? error.message : 'The suggestion remains pending because the change could not be saved.');
-            }).finally(() => setApplying(false));
-          }}
-          style={[styles.actionButton, actionStyle, (applied || applying || waitingForSync) && styles.actionDisabled]}
-        >
-          <Text style={styles.actionButtonText}>
-            {applied ? '✓ Applied' : applying ? 'Applying…' : waitingForSync ? 'Waiting for sync…' : presentation.actionTone === 'positive' ? `＋ ${presentation.actionLabel}` : presentation.actionLabel}
-          </Text>
-        </Pressable>
+        {onApply ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={applied ? `${presentation.actionLabel} applied` : presentation.actionLabel}
+            accessibilityState={{ disabled: applied || applying || waitingForSync }}
+            disabled={applied || applying || waitingForSync}
+            onPress={() => {
+              if (applying || applied || waitingForSync) return;
+              setApplyError(null);
+              setApplying(true);
+              void onApply().then((result) => {
+                if (result === 'queued') setWaitingForSync(true);
+                if (result === false) setWaitingForSync(false);
+              }).catch((error) => {
+                setWaitingForSync(false);
+                setApplyError(error instanceof Error ? error.message : 'The suggestion remains pending because the change could not be saved.');
+              }).finally(() => setApplying(false));
+            }}
+            style={[styles.actionButton, actionStyle, (applied || applying || waitingForSync) && styles.actionDisabled]}
+          >
+            <Text style={styles.actionButtonText}>
+              {applied ? '✓ Applied' : applying ? 'Applying…' : waitingForSync ? 'Waiting for sync…' : presentation.actionTone === 'positive' ? `＋ ${presentation.actionLabel}` : presentation.actionLabel}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text style={styles.summary}>Suggestion only — add this manually in Pantry or Recipes.</Text>
+        )}
       </View>
       {applyError ? <Text accessibilityRole="alert" style={styles.applyError}>{applyError}</Text> : null}
     </View>

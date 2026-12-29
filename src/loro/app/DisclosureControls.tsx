@@ -49,7 +49,10 @@ function PolicySummary({title,policy}:{title:string;policy:any}) {
 
 export function DisclosureControls({items}:{items:{id:string;name:string}[]}) {
  const workspace=useContext(LoroWorkspaceValue),[current,setCurrent]=useState<any>(null),[draft,setDraft]=useState<any>(null),[endpoint,setEndpoint]=useState(''),[block,setBlock]=useState(false),[error,setError]=useState(''),[open,setOpen]=useState(false),[pending,setPending]=useState<number|null>(null);
- const gateway=useMemo(()=>disclosureGateway({runtime:workspace.household,service:workspace.disclosure,provider:workspace.disclosureProvider,randomId:()=>crypto.randomUUID()}),[workspace]);
+ const withCurrent=useMemo(()=>(fn:()=>Promise<any>)=>workspace.householdPairing?.selection?.withCurrent
+  ? workspace.householdPairing.selection.withCurrent(workspace.householdPairing.selectedHousehold?workspace.household.scope.scopeId:null,fn)
+  : fn(),[workspace]);
+ const gateway=useMemo(()=>disclosureGateway({runtime:workspace.household,service:workspace.disclosure,provider:workspace.disclosureProvider,randomId:()=>crypto.randomUUID(),withCurrent}),[workspace,withCurrent]);
  const refresh=async()=>{const active=await workspace.disclosure.active();setCurrent(active.record);const result=await workspace.household.storage.listDisclosurePending(workspace.household.scope.scopeId);if(!result.ok)throw Error(result.error);setPending(result.value.length)};
  useEffect(()=>{let live=true;void refresh().catch(e=>{if(live)setError(e instanceof Error?e.message:'Could not load policy')});return()=>{live=false}},[workspace]);
  const prepare=async()=>{setError('');try{const active=await workspace.disclosure.active(),next=await prepareInitialPolicy({service:workspace.disclosure,endpoint:endpoint.trim()||null,enforcement:block?'block':'preference'});setDraft({...next,predecessor:active.record.policyHash})}catch(e){setError(e instanceof Error?e.message:'Could not prepare change')}};

@@ -114,8 +114,6 @@ export default function SettingsScreen() {
 
   const provider = providerMetadata(app.settings.providerId);
   const capabilities = modelCapabilities(app.settings.providerId, app.settings.model);
-  // Cloud connections enable reviewed shared Chef requests once an endpoint is permitted in policy.
-  const cloudChefUnavailable = false;
   const browserDictationAvailable = browserDictationSupport?.available === true;
   const whisperDictationReady = whisperCapability?.available === true && whisperModelCached === true;
 
@@ -836,7 +834,6 @@ export default function SettingsScreen() {
             <Text style={[styles.status, hasKey && styles.statusConnected]}>{hasKey ? 'Key saved' : 'No key saved'}</Text>
           </View>
 
-          {!cloudChefUnavailable && <>
           {app.settings.providerId === 'openrouter' && Platform.OS === 'web' && (
             <Pressable accessibilityRole="button" onPress={() => void beginOpenRouterOAuth().catch((error) => Alert.alert('Could not connect', String(error)))} style={styles.primaryButton}>
               <Text style={styles.primaryButtonText}>Connect OpenRouter</Text>
@@ -864,7 +861,6 @@ export default function SettingsScreen() {
               <Text style={styles.smallButtonText}>Save</Text>
             </Pressable>
           </View>
-          </>}
 
           {hasKey && (
             <>
@@ -911,7 +907,7 @@ export default function SettingsScreen() {
           </Text>
 
           <View style={styles.capabilityBox}>
-            <Text style={styles.capabilityTitle}>{cloudChefUnavailable ? 'Saved model settings · cloud replies unavailable' : 'Model capabilities'}</Text>
+            <Text style={styles.capabilityTitle}>Model capabilities</Text>
             <Text style={styles.help}>Tool calling: {supportLabel(capabilities.toolCalling)} · Streaming: {supportLabel(capabilities.streaming)} · Structured output: {supportLabel(capabilities.structuredOutput)} · Free/free-tier: {supportLabel(capabilities.freeTier)}</Text>
             {capabilities.toolCalling === false && (
               <Text style={styles.warning}>This model supports text suggestions only. It cannot change Pantry or save recipes.</Text>

@@ -529,7 +529,7 @@ export default function ChefScreen() {
                     <ToolProposalCard
                       key={proposal.id}
                       proposal={proposal}
-                      onApply={() => applyProposal(message.id, proposal)}
+                      onApply={app.canApplyProposals ? () => applyProposal(message.id, proposal) : undefined}
                     />
                   ))}
                 </View>

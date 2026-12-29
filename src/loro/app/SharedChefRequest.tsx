@@ -5,17 +5,19 @@ import {StyleSheet} from '@/theme/StyleSheet';
 import {LoroWorkspaceValue} from './WorkspaceStatus';
 import {disclosureGateway} from '../disclosure/gateway.mjs';
 import {createReviewedProviderSession,sharedChefSystemPrompt} from '../disclosure/provider-session.mjs';
+import {parseToolArguments,recipeFromToolArgs} from '@/chef/toolPayload';
+import {providerEndpoint} from '@/llm/endpoints';
 import {providerForId} from '@/llm/providers';
 import {modelCapabilities,providerMetadata} from '@/llm/registry';
 import {getProviderKey} from '@/storage/credentialVault';
 import type {ChefToolProposal,PantryItem,ProviderId,Recipe} from '@/domain/types';
 
-const endpointFor=(id:ProviderId,model:string)=>id==='openai'?'https://api.openai.com/v1/chat/completions':id==='openrouter'?'https://openrouter.ai/api/v1/chat/completions':id==='mistral'?'https://api.mistral.ai/api/v1/chat/completions':id==='anthropic'?'https://api.anthropic.com/v1/messages':id==='gemini'?`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`:null;
-
 function friendlyError(error:unknown):string {
  const message=error instanceof Error?error.message:String(error||'Could not complete the request');
  if(message==='PROHIBITED')return 'This provider endpoint is not permitted in your household processing policy yet. Permit it under Settings → Household and advanced tools → Household processing policy.';
+ if(message==='HISTORICAL_POLICY_PROHIBITED')return 'An earlier household processing policy on one or more selected pantry items did not permit this endpoint. Earlier restrictions stay in effect, so changing Settings now cannot authorize those items.';
  if(message==='BLOCKED_POLICY')return 'Blocked by your household processing policy (earlier restrictions on selected pantry items stay in effect).';
+ if(message==='HOUSEHOLD_SELECTION_CHANGED')return 'Another tab switched households. Reload this tab before preparing or sending a shared request.';
  if(message==='SOURCE_PROVENANCE_REQUIRED'||message==='INCOMPLETE_PROVENANCE'||message==='SOURCE_MAPPING_UNVERIFIED')return 'Selected pantry items do not have complete disclosure provenance for external sharing.';
  if(message==='REVIEW_DECLINED')return 'Request declined. Nothing was sent.';
  if(message==='REVIEW_DRIFT')return 'Pantry data or household policy changed during review. Prepare the request again to review the updated bytes.';
@@ -24,7 +26,11 @@ function friendlyError(error:unknown):string {
 
 export function SharedChefRequest({items,providerId,model,validateRecipe,onComplete}:{items:PantryItem[];providerId:ProviderId;model:string;validateRecipe?:(recipe:Omit<Recipe,'id'|'createdAt'|'updatedAt'>)=>void;onComplete:(text:string,proposals:ChefToolProposal[])=>void}) {
  const workspace=useContext(LoroWorkspaceValue),[selected,setSelected]=useState<string[]>([]),[open,setOpen]=useState(false),[busy,setBusy]=useState(false),[draft,setDraft]=useState<any>(null),[status,setStatus]=useState(''),[error,setError]=useState(''),resolveReview=useRef<((v:boolean)=>void)|null>(null),controller=useRef<AbortController|null>(null);
- const endpoint=endpointFor(providerId,model),gateway=useMemo(()=>disclosureGateway({runtime:workspace.household,service:workspace.disclosure,provider:workspace.disclosureProvider,randomId:()=>crypto.randomUUID()}),[workspace]);
+ const endpoint=providerEndpoint(providerId,model);
+ const withCurrent=useMemo(()=>(fn:()=>Promise<any>)=>workspace.householdPairing?.selection?.withCurrent
+  ? workspace.householdPairing.selection.withCurrent(workspace.householdPairing.selectedHousehold?workspace.household.scope.scopeId:null,fn)
+  : fn(),[workspace]);
+ const gateway=useMemo(()=>disclosureGateway({runtime:workspace.household,service:workspace.disclosure,provider:workspace.disclosureProvider,randomId:()=>crypto.randomUUID(),withCurrent}),[workspace,withCurrent]);
  useEffect(()=>()=>{resolveReview.current?.(false);controller.current?.abort()},[]);
  useEffect(()=>{const liveIds=new Set(items.map(item=>item.id));setSelected(old=>old.filter(id=>liveIds.has(id)))},[items]);
  const choose=(yes:boolean)=>{const resolve=resolveReview.current;resolveReview.current=null;setDraft(null);resolve?.(yes)};
@@ -36,9 +42,26 @@ export function SharedChefRequest({items,providerId,model,validateRecipe,onCompl
    const selection={itemIds:[...selected].sort(),recipient:endpoint,endpoint,model,purpose:'cooking'},base=await gateway.prepare(selection),prompt=JSON.parse(base.body).messages[0].content,key=await getProviderKey(providerId);
    if(providerMetadata(providerId).credentialRequired&&!key)throw Error('Connect this provider in Settings before sending.');
    const proposals:ChefToolProposal[]=[];
-   const reviewRequest=createReviewedProviderSession({gateway,runtime:workspace.household,service:workspace.disclosure,provider:workspace.disclosureProvider,selection,providerId,randomId:()=>crypto.randomUUID(),confirm:(value:any)=>new Promise<boolean>(resolve=>{resolveReview.current=resolve;setDraft(value)}),onOutcome:(outcome:any)=>setStatus(outcome.state==='unknown'?'Delivery is unknown. The request was not automatically retried.':outcome.state==='sent'?`Recipient returned HTTP ${outcome.status}.`:`Request failed with HTTP ${outcome.status}.`)});
-   const capabilities=modelCapabilities(providerId,model),result=await providerForId(providerId).run({apiKey:key??'',model,systemPrompt:sharedChefSystemPrompt,messages:[{id:crypto.randomUUID(),role:'user',content:prompt,createdAt:new Date().toISOString()}],signal:abort.signal,reviewRequest,tools:capabilities.toolCalling===false?undefined:{forceProposals:true,validateRecipe,propose:p=>proposals.push(p),addPantry:()=>{},updatePantry:()=>false,removePantry:()=>false,setPantryPreference:()=>false,saveRecipe:()=>{throw Error('PROPOSAL_REQUIRED')}}});
-   onComplete(result.text,proposals);
+   const reviewRequest=createReviewedProviderSession({gateway,runtime:workspace.household,service:workspace.disclosure,provider:workspace.disclosureProvider,selection,providerId,randomId:()=>crypto.randomUUID(),withCurrent,confirm:(value:any)=>new Promise<boolean>(resolve=>{resolveReview.current=resolve;setDraft(value)}),onOutcome:(outcome:any)=>setStatus(outcome.state==='unknown'?'Delivery is unknown. The request was not automatically retried.':outcome.state==='sent'?`Recipient returned HTTP ${outcome.status}.`:`Request failed with HTTP ${outcome.status}.`)});
+   // Never pass private allergy validation into provider-facing tools so rejected tool results cannot leak allergy settings back to the cloud.
+   const capabilities=modelCapabilities(providerId,model),result=await providerForId(providerId).run({apiKey:key??'',model,systemPrompt:sharedChefSystemPrompt,messages:[{id:crypto.randomUUID(),role:'user',content:prompt,createdAt:new Date().toISOString()}],signal:abort.signal,reviewRequest,tools:capabilities.toolCalling===false?undefined:{forceProposals:true,propose:p=>proposals.push(p),addPantry:()=>{},updatePantry:()=>false,removePantry:()=>false,setPantryPreference:()=>false,saveRecipe:()=>{throw Error('PROPOSAL_REQUIRED')}}});
+   const safeProposals:ChefToolProposal[]=[];
+   let blockedByAllergy=0;
+   for(const proposal of proposals){
+    if(proposal.toolName==='recipe_save'&&validateRecipe){
+     try{
+      validateRecipe(recipeFromToolArgs(parseToolArguments(proposal.arguments)));
+     }catch{
+      blockedByAllergy+=1;
+      continue;
+     }
+    }
+    safeProposals.push(proposal);
+   }
+   if(blockedByAllergy>0){
+    setStatus(prior=>`${prior?`${prior} `:''}${blockedByAllergy} suggested recipe${blockedByAllergy===1?' was':'s were'} hidden locally by your allergy settings.`);
+   }
+   onComplete(result.text,safeProposals);
   }catch(e){
    setError(friendlyError(e));
   }finally{

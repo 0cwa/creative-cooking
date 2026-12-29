@@ -24,6 +24,7 @@ export type ContentRuntimeSnapshot = {
   localPersistenceStatus: LocalPersistenceStatus;
   canEditShared: boolean;
   canLinkRecipeShopping?: boolean;
+  canApplyProposals?: boolean;
   sharedEditDeniedMessage: string;
   markLocalStateChange(): number;
   separateRecipeIds?: string[];

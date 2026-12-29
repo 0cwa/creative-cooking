@@ -1,9 +1,10 @@
+import { OPENAI_ENDPOINT } from '../endpoints.ts';
 import { createOpenAiCompatibleProvider } from '@/llm/openaiCompatibleProvider';
 
 export const openAiProvider = createOpenAiCompatibleProvider({
   id: 'openai',
   name: 'OpenAI',
-  endpoint: 'https://api.openai.com/v1/chat/completions',
+  endpoint: OPENAI_ENDPOINT,
   headers: (apiKey) => ({
     Authorization: `Bearer ${apiKey}`
   })
