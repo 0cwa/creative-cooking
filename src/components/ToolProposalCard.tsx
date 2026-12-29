@@ -109,7 +109,9 @@ export function ToolProposalCard({ proposal, onApply }: Props) {
             </Text>
           </Pressable>
         ) : (
-          <Text style={styles.summary}>Suggestion only — add this manually in Pantry or Recipes.</Text>
+          <Text style={styles.summary}>
+            {recipe ? 'Suggestion only — save this manually in Recipes.' : 'Suggestion only — make this change manually in Pantry.'}
+          </Text>
         )}
       </View>
       {applyError ? <Text accessibilityRole="alert" style={styles.applyError}>{applyError}</Text> : null}

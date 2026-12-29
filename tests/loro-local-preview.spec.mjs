@@ -54,7 +54,7 @@ test('review every shared Chef request, keep private chat and allergies out of p
  await page.getByLabel('Share Old carrot').click();await page.getByLabel('Share Carrot').click();await page.getByRole('button',{name:'Prepare shared Chef request'}).click();await expect(page.getByText('Exact request body:',{exact:true})).toBeVisible();expect(sent).toHaveLength(0);const firstShown=await page.getByText('Exact request body:',{exact:true}).evaluate(node=>node.nextElementSibling?.textContent);await page.getByRole('button',{name:'Approve and send this exact request'}).click();await expect.poll(()=>sent.length).toBe(1);expect(sent[0]).toBe(firstShown);await expect(page.getByText('Exact request body:',{exact:true})).toBeVisible();expect(sent).toHaveLength(1);const followShown=await page.getByText('Exact request body:',{exact:true}).evaluate(node=>node.nextElementSibling?.textContent);await page.getByRole('button',{name:'Approve and send this exact request'}).click();await expect.poll(()=>sent.length).toBe(2);expect(sent[1]).toBe(followShown);await expect(page.getByText('Try carrot soup.',{exact:true})).toBeVisible();
  await expect(page.getByText(/hidden locally by your allergy settings/)).toBeVisible();
  await expect(page.getByText('Butter pasta',{exact:true})).toHaveCount(0);
- await expect(page.getByText('Suggestion only — add this manually in Pantry or Recipes.',{exact:true})).toBeVisible();
+ await expect(page.getByText('Suggestion only — make this change manually in Pantry.',{exact:true})).toBeVisible();
  for(const body of sent){expect(body).toContain('Carrot');expect(body).not.toContain('Private family detail');expect(body).not.toContain('fixture-key');expect(body.toLowerCase()).not.toContain('dairy')}expect(sent[1]).toContain('tool_call_id');
 });
 

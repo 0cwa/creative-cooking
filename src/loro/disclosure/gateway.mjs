@@ -23,7 +23,17 @@ export function disclosureGateway({runtime,service,provider,fetch:fetcher=fetch,
   for(const effect of effectIds){const proof=await verifySource(effect);verified.set(effect,proof);for(const policy of proof.policies)policyHashes.add(policy)}
   for(const item of selected){const created=verified.get(item.create)?.command;if(created?.kind!=='pantry-create'||created.data.itemId!==item.itemId)throw Error('INVALID_SOURCE_PROOF');if(item.nameHead){const named=verified.get(item.nameHead)?.command;if(named?.kind!=='pantry-field'||named.data.itemId!==item.itemId||named.data.field!=='name'||named.data.value!==item.name)throw Error('INVALID_SOURCE_PROOF')}else if(created.data.name!==item.name)throw Error('INVALID_SOURCE_PROOF');}
   const policies=[...policyHashes].sort(),disagreements=[];
-  for(const policyHash of policies){const {policy}=await service.validateStored(policyHash,context);const allowed=policy.access.some(a=>a.actions.includes('disclose')&&a.recipients.includes(selection.recipient)&&a.destinations.includes('external')&&a.contentClasses.includes('shared-cooking')&&a.purposes.includes(selection.purpose));if(!allowed)throw Error(policyHash===record.policyHash?'PROHIBITED':'HISTORICAL_POLICY_PROHIBITED');for(const rule of policy.rules){const matches=rule.recipient===selection.recipient&&rule.destinations.includes('external')&&rule.contentClasses.includes('shared-cooking')&&rule.purposes.includes(selection.purpose);if(!matches){if(rule.enforcement==='block')throw Error('BLOCKED_POLICY');disagreements.push({policyHash,ruleId:rule.id})}}}
+  let currentProhibited=false,historicalProhibited=false;
+  const loadedPolicies=[];
+  for(const policyHash of policies){
+   const {policy}=await service.validateStored(policyHash,context);
+   const allowed=policy.access.some(a=>a.actions.includes('disclose')&&a.recipients.includes(selection.recipient)&&a.destinations.includes('external')&&a.contentClasses.includes('shared-cooking')&&a.purposes.includes(selection.purpose));
+   if(!allowed){if(policyHash===record.policyHash)currentProhibited=true;else historicalProhibited=true;}
+   loadedPolicies.push({policyHash,policy});
+  }
+  if(historicalProhibited)throw Error('HISTORICAL_POLICY_PROHIBITED');
+  if(currentProhibited)throw Error('PROHIBITED');
+  for(const {policyHash,policy} of loadedPolicies){for(const rule of policy.rules){const matches=rule.recipient===selection.recipient&&rule.destinations.includes('external')&&rule.contentClasses.includes('shared-cooking')&&rule.purposes.includes(selection.purpose);if(!matches){if(rule.enforcement==='block')throw Error('BLOCKED_POLICY');disagreements.push({policyHash,ruleId:rule.id})}}}
   disagreements.sort((a,b)=>a.policyHash<b.policyHash?-1:a.policyHash>b.policyHash?1:a.ruleId<b.ruleId?-1:a.ruleId>b.ruleId?1:0);
   // This exact body is both displayed and transmitted. No tool calls, private
   // history, identities, timestamps, credentials or implicit context are added.
@@ -46,15 +56,19 @@ export function disclosureGateway({runtime,service,provider,fetch:fetcher=fetch,
  }
  async function send(reviewId) {
   if(!valid(reviewId))throw Error('MALFORMED');
-  return withCurrent(async()=>{
+  const {transition,pendingResponse}=await withCurrent(async()=>{
    const saved=must(await runtime.storage.readDisclosureReview(runtime.scope.scopeId,reviewId));if(!saved||saved.state!=='reviewed')throw Error('REVIEW_REQUIRED');const record=saved.record,{signature,...unsigned}=record;
    const draft=await prepareLocked(record.selection);const {id,requestNonce,actor,device,kind,...oldDraft}=unsigned;if(id!==reviewId||requestNonce!==id)throw Error('INVALID_PROOF');if(!equal(draft,oldDraft))throw Error('REVIEW_DRIFT');
    const {context}=await service.active(),selected=context.verified.nodes.get(context.current.activeHead),author=selected.devices.find(d=>d.deviceId===device&&d.active&&d.adultId===actor),sig=unhex(signature);if(!author||device!==runtime.scope.authorDevice||!sig||!await provider.verify(context.resolved.signingKeyRefs[device],reviewBytes(unsigned),sig))throw Error('INVALID_PROOF');
-   const transition={expectedAuthority:context.resolved.expectedAuthority,policyHash:draft.currentPolicyHash,documentId:draft.documentId,documentRevision:draft.documentRevision,reviewId,from:'reviewed',to:'unknown'};
-   must(await runtime.storage.transitionDisclosureReview(transition));
-   let response;try{response=await fetcher(draft.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:draft.body,redirect:'manual',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'})}catch(error){throw Object.assign(new Error('DELIVERY_UNKNOWN'),{cause:error})}
-   const state=response.ok?'sent':'failed';try{must(await runtime.storage.transitionDisclosureReview({...transition,from:'unknown',to:state}))}catch{return {state:'unknown',status:response.status,observedState:state,completionPersistence:'unconfirmed'}}return {state,status:response.status};
+   const nextTransition={expectedAuthority:context.resolved.expectedAuthority,policyHash:draft.currentPolicyHash,documentId:draft.documentId,documentRevision:draft.documentRevision,reviewId,from:'reviewed',to:'unknown'};
+   must(await runtime.storage.transitionDisclosureReview(nextTransition));
+   let nextResponse;
+   try{nextResponse=Promise.resolve(fetcher(draft.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:draft.body,redirect:'manual',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'}))}catch(error){nextResponse=Promise.reject(error)}
+   nextResponse.catch(()=>{});
+   return {transition:nextTransition,pendingResponse:nextResponse};
   });
+  let response;try{response=await pendingResponse}catch(error){throw Object.assign(new Error('DELIVERY_UNKNOWN'),{cause:error})}
+  const state=response.ok?'sent':'failed';try{must(await runtime.storage.transitionDisclosureReview({...transition,from:'unknown',to:state}))}catch{return {state:'unknown',status:response.status,observedState:state,completionPersistence:'unconfirmed'}}return {state,status:response.status};
  }
  return {prepare,review,send};
 }
