@@ -2,7 +2,7 @@
 import {validate} from '../domain/registry.mjs';
 import {inventoryAreas,isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
 import {
-  compareCodeUnits,inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,
+  collectInventoryObservations,compareCodeUnits,inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,
   inventoryObservations,inventoryTransfers,ISO_INSTANT,parseInstant,projectInventory,selectWinningCount
 } from '../domain/inventory.mjs';
 
@@ -69,7 +69,7 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
    if(!Array.isArray(tuple)||tuple.length!==2||!own(invItemsMap,tuple[0])||!isInventoryArea(tuple[1])||countKey!==inventoryCountKey(tuple[0],tuple[1])||!isObject(entry)||!integer(entry.quantity)||!validId(entry.effectId))throw Error('INVALID_SEED_SOURCE');
   }
   const projectedInventory=projectInventory(state);
-  const emittedObs=new Set(),emittedCounts=new Map(),emittedTransfers=new Set();
+  const emittedObs=new Map(),emittedCounts=new Map(),emittedTransfers=new Set();
   for(const canon of projectedInventory){
    const groupIds=[canon.id,...(canon.mergedIds??[])],groupSet=new Set(groupIds);
    const groupTransfers=Object.values(invTransfersMap).filter(tx=>groupSet.has(tx.itemId));
@@ -78,15 +78,13 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
      const win=selectWinningCount(state,canon.id,canon.mergedIds??[],area);
      if(!win)continue;
      emittedCounts.set(inventoryCountKey(win.itemId,area),{quantity:win.entry.quantity,effectId:win.entry.effectId});
-     const obs=invObsMap[win.entry.effectId];
-     if(obs)emittedObs.add(obs.effectId);
     }
     continue;
    }
-   const groupObs=Object.values(invObsMap).filter(obs=>groupSet.has(obs.itemId));
+   const groupObs=collectInventoryObservations(state,groupIds).filter(obs=>isoInstant(obs.at));
    const latestObsEpochByArea=Object.fromEntries(inventoryAreas.map(area=>{
     const areaObs=groupObs.filter(obs=>obs.area===area);
-    return [area,areaObs.length?Math.max(...areaObs.map(obs=>parseInstant(obs.at))):Number.NEGATIVE_INFINITY];
+    return [area,areaObs.length?Math.max(...areaObs.map(obs=>obs.epoch)):Number.NEGATIVE_INFINITY];
    }));
    // Any transfer strictly superseded by newer physical counts on BOTH areas can be pruned.
    const retainedTransfers=groupTransfers.filter(tx=>{
@@ -95,10 +93,9 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
    });
    if(!retainedTransfers.length){
     for(const area of inventoryAreas){
-     const areaObs=groupObs.filter(obs=>obs.area===area).sort((a,b)=>(parseInstant(a.at)-parseInstant(b.at))||compareCodeUnits(a.effectId,b.effectId));
+     const areaObs=groupObs.filter(obs=>obs.area===area).sort((a,b)=>(a.epoch-b.epoch)||compareCodeUnits(a.effectId,b.effectId));
      const latest=areaObs[areaObs.length-1];
      if(latest){
-      emittedObs.add(latest.effectId);
       emittedCounts.set(inventoryCountKey(latest.itemId,area),{quantity:latest.quantity,effectId:latest.effectId});
      }else{
       const win=selectWinningCount(state,canon.id,canon.mergedIds??[],area);
@@ -110,17 +107,17 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
    const minTxEpoch=Math.min(...retainedTransfers.map(tx=>parseInstant(tx.at)));
    for(const tx of retainedTransfers)emittedTransfers.add(tx.effectId);
    for(const area of inventoryAreas){
-    const areaObs=groupObs.filter(obs=>obs.area===area).sort((a,b)=>(parseInstant(a.at)-parseInstant(b.at))||compareCodeUnits(a.effectId,b.effectId));
-    const beforeOrAt=areaObs.filter(obs=>parseInstant(obs.at)<=minTxEpoch);
-    const after=areaObs.filter(obs=>parseInstant(obs.at)>minTxEpoch);
+    const areaObs=groupObs.filter(obs=>obs.area===area).sort((a,b)=>(a.epoch-b.epoch)||compareCodeUnits(a.effectId,b.effectId));
+    const beforeOrAt=areaObs.filter(obs=>obs.epoch<=minTxEpoch);
+    const after=areaObs.filter(obs=>obs.epoch>minTxEpoch);
     const retained=[...(beforeOrAt.length?[beforeOrAt[beforeOrAt.length-1]]:[]),...after];
-    for(const obs of retained)emittedObs.add(obs.effectId);
+    for(const obs of retained)emittedObs.set(obs.effectId,obs);
     const latest=retained[retained.length-1];
     if(latest)emittedCounts.set(inventoryCountKey(latest.itemId,area),{quantity:latest.quantity,effectId:latest.effectId});
     else{
      for(const memberId of groupIds){
       const legacy=invCountsMap[inventoryCountKey(memberId,area)];
-      if(legacy&&!invObsMap[legacy.effectId])emittedCounts.set(inventoryCountKey(memberId,area),{quantity:legacy.quantity,effectId:legacy.effectId});
+      if(legacy)emittedCounts.set(inventoryCountKey(memberId,area),{quantity:legacy.quantity,effectId:legacy.effectId});
      }
     }
    }
@@ -128,8 +125,7 @@ export function projectCurrentSeed({LoroDoc,source,seedId,peerId,includeLocalMap
   for(const [countKey,entry] of [...emittedCounts.entries()].sort(([a],[b])=>compareCodeUnits(a,b))){
    put(inventoryCounts,countKey,{quantity:entry.quantity,effectId:{seedRef:marker(entry.effectId)}});
   }
-  for(const obsId of [...emittedObs].sort(compareCodeUnits)){
-   const obs=invObsMap[obsId];
+  for(const [obsId,obs] of [...emittedObs.entries()].sort(([a],[b])=>compareCodeUnits(a,b))){
    put(inventoryObservations,obsId,{itemId:obs.itemId,area:obs.area,quantity:obs.quantity,at:obs.at,effectId:{seedRef:marker(obsId)},oldKey:obsId});
   }
   for(const txId of [...emittedTransfers].sort(compareCodeUnits)){

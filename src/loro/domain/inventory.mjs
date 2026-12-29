@@ -81,13 +81,65 @@ export function selectWinningCount(state, canonicalId, mergedIds, area) {
   return best;
 }
 
-export function projectInventory(state) {
-  const items = state[inventoryItems] ?? {};
+/** Collect all count observations for a canonical item group from seeded
+ * inventory-observations, live domain-effects v2 inventory-count commands, and
+ * any remaining inventory-counts entries without an observation record. */
+export function collectInventoryObservations(state, groupIds) {
+  const groupSet = new Set(groupIds);
   const counts = state[inventoryCounts] ?? {};
   const observations = state[inventoryObservations] ?? {};
+  const effects = state['domain-effects'] ?? {};
+  const byEffect = new Map();
+  for (const entry of Object.values(observations)) {
+    if (!entry || !groupSet.has(entry.itemId) || !isInventoryArea(entry.area)
+      || !Number.isSafeInteger(entry.quantity) || entry.quantity < 0 || typeof entry.effectId !== 'string') continue;
+    byEffect.set(entry.effectId, {
+      itemId: entry.itemId,
+      area: entry.area,
+      quantity: entry.quantity,
+      at: entry.at,
+      epoch: parseInstant(entry.at),
+      effectId: entry.effectId
+    });
+  }
+  for (const [effectId, record] of Object.entries(effects)) {
+    if (byEffect.has(effectId)) continue;
+    const cmd = record?.version === 2 ? record.command : null;
+    if (!cmd || cmd.kind !== 'inventory-count' || cmd.effectId !== effectId) continue;
+    const d = cmd.data;
+    if (!d || !groupSet.has(d.itemId) || !isInventoryArea(d.area)
+      || !Number.isSafeInteger(d.quantity) || d.quantity < 0) continue;
+    byEffect.set(effectId, {
+      itemId: d.itemId,
+      area: d.area,
+      quantity: d.quantity,
+      at: d.at,
+      epoch: parseInstant(d.at),
+      effectId
+    });
+  }
+  for (const memberId of groupIds) {
+    for (const area of inventoryAreas) {
+      const entry = counts[inventoryCountKey(memberId, area)];
+      if (!entry || typeof entry.effectId !== 'string' || byEffect.has(entry.effectId)) continue;
+      const rawAt = effects?.[entry.effectId]?.command?.data?.at;
+      byEffect.set(entry.effectId, {
+        itemId: memberId,
+        area,
+        quantity: entry.quantity,
+        at: typeof rawAt === 'string' ? rawAt : null,
+        epoch: parseInstant(rawAt),
+        effectId: entry.effectId
+      });
+    }
+  }
+  return [...byEffect.values()];
+}
+
+export function projectInventory(state) {
+  const items = state[inventoryItems] ?? {};
   const merges = state[inventoryMerges] ?? {};
   const transfersMap = state[inventoryTransfers] ?? {};
-  const effects = state['domain-effects'] ?? {};
   const absorbed = new Map();
   const canonical = new Map();
   for (const id of Object.keys(items)) {
@@ -104,7 +156,8 @@ export function projectInventory(state) {
     .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(([id, item]) => {
       const mergedIds = absorbed.get(id)?.sort(compareCodeUnits) ?? [];
-      const groupSet = new Set([id, ...mergedIds]);
+      const groupIds = [id, ...mergedIds];
+      const groupSet = new Set(groupIds);
       const groupTransfers = Object.values(transfersMap)
         .filter(entry => entry && groupSet.has(entry.itemId) && isInventoryArea(entry.fromArea)
           && isInventoryArea(entry.toArea) && entry.fromArea !== entry.toArea
@@ -121,39 +174,15 @@ export function projectInventory(state) {
         };
       }
 
-      const events = [];
-      const seenCountEffects = new Set();
-      for (const entry of Object.values(observations)) {
-        if (!entry || !groupSet.has(entry.itemId) || !isInventoryArea(entry.area)
-          || !Number.isSafeInteger(entry.quantity) || entry.quantity < 0) continue;
-        seenCountEffects.add(entry.effectId);
-        events.push({
-          kind: 'count',
-          kindOrder: 0,
-          itemId: entry.itemId,
-          area: entry.area,
-          quantity: entry.quantity,
-          epoch: parseInstant(entry.at),
-          effectId: String(entry.effectId ?? '')
-        });
-      }
-      // Include legacy/seeded inventory-counts entries that lack an observation record.
-      for (const memberId of [id, ...mergedIds]) {
-        for (const area of inventoryAreas) {
-          const entry = counts[inventoryCountKey(memberId, area)];
-          if (!entry || seenCountEffects.has(entry.effectId)) continue;
-          const rawAt = effects?.[entry.effectId]?.command?.data?.at;
-          events.push({
-            kind: 'count',
-            kindOrder: 0,
-            itemId: memberId,
-            area,
-            quantity: entry.quantity,
-            epoch: parseInstant(rawAt),
-            effectId: String(entry.effectId ?? '')
-          });
-        }
-      }
+      const events = collectInventoryObservations(state, groupIds).map(obs => ({
+        kind: 'count',
+        kindOrder: 0,
+        itemId: obs.itemId,
+        area: obs.area,
+        quantity: obs.quantity,
+        epoch: obs.epoch,
+        effectId: obs.effectId
+      }));
       for (const entry of groupTransfers) {
         events.push({
           kind: 'transfer',

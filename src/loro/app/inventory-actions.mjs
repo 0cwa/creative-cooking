@@ -1,6 +1,6 @@
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {inventoryAreas,isInventoryArea} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,projectInventory,resolveCanonicalInventoryId} from '../domain/inventory.mjs';
+import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryObservations,inventoryTransfers,projectInventory,resolveCanonicalInventoryId} from '../domain/inventory.mjs';
 import {validate} from '../domain/registry.mjs';
 
 export function planInventoryAction({doc,before,after,actionId,author,at}) {
@@ -10,7 +10,9 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
   const state = doc.toJSON();
   const knownItems = state[inventoryItems] ?? {};
   const knownCounts = state[inventoryCounts] ?? {};
+  const knownObservations = state[inventoryObservations] ?? {};
   const knownMerges = state[inventoryMerges] ?? {};
+  const knownTransfers = state[inventoryTransfers] ?? {};
   const liveById = new Map(projectInventory(state).map(item => [item.id, item]));
   const absorbedBy = new Map();
   function add(kind, data, dependencies = [], effectId = `${actionId}:${commands.length + 1}`) {
@@ -59,6 +61,22 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
 
     if (newTransfers.length) {
       if (!old || !existing) throw Error('UNSUPPORTED_EDIT');
+      const groupIds = [item.id, ...(item.mergedIds ?? [])];
+      const groupSet = new Set(groupIds);
+      const supplyDeps = [
+        creation,
+        ...groupIds.flatMap(memberId => [
+          knownItems[memberId]?.effectId,
+          knownMerges[memberId]?.effectId,
+          ...inventoryAreas.map(area => knownCounts[inventoryCountKey(memberId, area)]?.effectId)
+        ]),
+        ...Object.values(knownObservations)
+          .filter(obs => obs && groupSet.has(obs.itemId))
+          .map(obs => obs.effectId),
+        ...Object.values(knownTransfers)
+          .filter(tx => tx && groupSet.has(tx.itemId))
+          .map(tx => tx.effectId)
+      ];
       const simulated = {...live.counts};
       for (const transfer of newTransfers) {
         if (!isInventoryArea(transfer.fromArea) || !isInventoryArea(transfer.toArea) || transfer.fromArea === transfer.toArea
@@ -68,15 +86,14 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
         if ((simulated[transfer.fromArea] ?? -1) < transfer.quantity) throw Error('REBASE_REQUIRED');
         simulated[transfer.fromArea] -= transfer.quantity;
         simulated[transfer.toArea] = (simulated[transfer.toArea] ?? 0) + transfer.quantity;
-        const fromCount = knownCounts[inventoryCountKey(item.id, transfer.fromArea)];
-        const toCount = knownCounts[inventoryCountKey(item.id, transfer.toArea)];
-        add('inventory-transfer', {
+        const emittedId = add('inventory-transfer', {
           itemId: item.id,
           fromArea: transfer.fromArea,
           toArea: transfer.toArea,
           quantity: transfer.quantity,
           at: transfer.at || at
-        }, [creation, fromCount?.effectId, toCount?.effectId], transfer.id || undefined);
+        }, supplyDeps, transfer.id || undefined);
+        supplyDeps.push(emittedId);
       }
       for (const area of inventoryAreas) {
         if (simulated[area] !== item.counts[area]) throw Error('UNSUPPORTED_EDIT');
@@ -92,8 +109,11 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
     for (const area of changedAreas) {
       if (live?.counts[area] !== old?.counts[area]) throw Error('REBASE_REQUIRED');
       const count = knownCounts[inventoryCountKey(item.id, area)];
+      const reconciledIds = (old?.reconciliations ?? [])
+        .filter(r => r.fromArea === area && !(item.reconciliations ?? []).some(next => next.transferId === r.transferId))
+        .map(r => r.transferId);
       add('inventory-count', {itemId: item.id, area, quantity: item.counts[area]},
-        count ? [creation, count.effectId] : [creation]);
+        [creation, count?.effectId, ...reconciledIds]);
     }
   }
   for (const [fromId, fromOld] of [...previous.entries()].sort(([a], [b]) => a.localeCompare(b))) {

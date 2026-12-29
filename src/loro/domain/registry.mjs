@@ -1,5 +1,5 @@
 import {isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryObservations,inventoryTransfers,resolveCanonicalInventoryId} from './inventory.mjs';
+import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryTransfers,resolveCanonicalInventoryId} from './inventory.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {normalizedFrontiers} from '../authority/policy-baseline.mjs';
 import {isRecipeDocumentId} from './recipe-document.mjs';
@@ -184,10 +184,7 @@ function domainOperations(input) {
     case 'inventory-item-create':
       return [{container:inventoryItems,key:d.itemId,value:{name:d.name,effectId:c.effectId}}];
     case 'inventory-count':
-      return [
-        {container:inventoryCounts,key:inventoryCountKey(d.itemId,d.area),value:{quantity:d.quantity,effectId:c.effectId}},
-        {container:inventoryObservations,key:c.effectId,value:{itemId:d.itemId,area:d.area,quantity:d.quantity,at:d.at,effectId:c.effectId}}
-      ];
+      return [{container:inventoryCounts,key:inventoryCountKey(d.itemId,d.area),value:{quantity:d.quantity,effectId:c.effectId}}];
     case 'inventory-item-merge':
       return [{container:inventoryMerges,key:d.fromItemId,value:{intoItemId:d.intoItemId,effectId:c.effectId}}];
     case 'inventory-transfer':
