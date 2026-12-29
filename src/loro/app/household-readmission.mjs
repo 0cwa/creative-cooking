@@ -121,8 +121,10 @@ export function householdReadmission({
    if(set)await verifyRecoverySetProof({...parentProof,provider,item:proposal.item,recoveryProof:proposal.recoveryProof});
    const checked=set?await verifyDraftRotationGrant({provider,pin:confirmed.pin,...parentProof,...proposal}):
     await verifyRevocation({provider,parent,...proposal});
-   await verifyRecoveryProof({sodium,provider,parent,nodes,event,proof:proposal.recoveryProof});
-   if(!await recoveryBindingOnAncestry(provider,state.events,parent.head,proposal.recoveryProof.binding.checkpoint))throw Error('INVALID_RECOVERY_PROOF');
+   if(!set){
+    await verifyRecoveryProof({sodium,provider,parent,nodes,event,proof:proposal.recoveryProof});
+    if(!await recoveryBindingOnAncestry(provider,state.events,parent.head,proposal.recoveryProof.binding.checkpoint))throw Error('INVALID_RECOVERY_PROOF');
+   }
    return {...checked,scope:confirmed.scope,claimHash:event.subject.claimHash,parentSnapshot:record.authorizationSnapshot,sourceRevision:record.revision,adultId:request.claim.owner,recoveryRequest:request};
   }
  // Exact retries reauthenticate the original receipt even after its parent is no longer selected.

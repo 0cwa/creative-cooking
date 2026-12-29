@@ -81,3 +81,75 @@ test('authenticated out-of-order updates retain dependencies and reject mismatch
 
  }finally{a.db.close();b.db.close()}
 });
+
+test('draft-rotation recovery replays more than 256 signed edits in bounded batches',async()=>{
+ const signing=sodium.crypto_sign_keypair(),dataKey=sodium.randombytes_buf(32);
+ const p=testProvider(sodium,{signing,publicSigning:signing.publicKey,initialKey:dataKey});
+ p.sign=async(_,b)=>sodium.crypto_sign_detached(b,signing.privateKey);
+ p.verify=async(_,b,s)=>sodium.crypto_sign_verify_detached(s,b,signing.publicKey);
+ const codec=candidateCodec(p);
+ const at='2026-03-01T00:00:00Z';
+ const scope={scopeId:'h',documentId:'d-rot',documentGeneration:2,branchHead:'rot-head',authorizationSnapshot:'auth',
+  policyHashes:['policy'],epochId:'rot-epoch',authorDevice:'a',acceptedAuthors:['a'],authorPeers:{a:'1'},
+  acceptedRecipients:['a'],suiteId:SUITE};
+ const seedDoc=new LoroDoc();seedDoc.setPeerId('99');
+ seedDoc.getMap('pantry:salt').set('name','Seed salt');
+ seedDoc.getMap('pantry:salt').set('preference',3);
+ seedDoc.getMap('pantry-index').set('salt','seed-eff');
+ seedDoc.getMap('domain-effects').set('seed-eff',{version:3,seedId:'seed-1',effectId:'seed-eff',commandId:'seed-cmd'});
+ const seedSnapshot=seedDoc.export({mode:'snapshot'});
+ const pairedSeed={snapshot:seedSnapshot,seed:{seedId:'seed-1',identities:[{effectId:'seed-eff',commandId:'seed-cmd'}]}};
+ const liveDoc=new LoroDoc();liveDoc.import(seedSnapshot);liveDoc.setPeerId('1');
+ const outbound=[],sources=new Map();
+ let prevDep='seed-eff';
+ const count=265;
+ for(let i=1;i<=count;i++){
+  const effectId=`edit-${i}`;
+  const deps=i===1?['seed-eff']:['seed-eff',prevDep];
+  const command={version:1,kind:'pantry-field',commandId:effectId,effectId,dependencyEffectIds:deps,
+   data:{itemId:'salt',field:'name',value:`Edit ${i}`,author:'a',at}};
+  const before=liveDoc.oplogVersion();
+  applyDomain(liveDoc,command);
+  const update=liveDoc.export({mode:'update',from:before}),meta=decodeImportBlobMeta(update,true);
+  const header={version:3,suiteId:SUITE,scopeId:scope.scopeId,documentId:scope.documentId,
+   documentGeneration:scope.documentGeneration,branchHead:scope.branchHead,policyHashes:scope.policyHashes,
+   epochId:scope.epochId,authorDevice:'a',deviceSequence:i,
+   predecessorRefs:meta.startFrontiers.map(({peer,counter})=>`${peer}:${counter}`).sort(),
+   semanticEffectIds:[effectId],sourceEffectIds:[...deps].sort(),disclosurePolicyHash:null,
+   disclosurePolicyHashes:['policy'],disclosureIncomplete:true,payloadKind:'loro-update-v1'};
+  const object=await codec.sealContent(header,new TextEncoder().encode(JSON.stringify({version:1,command,update:Array.from(update)})),'data');
+  outbound.push({objectId:object.id,bytes:object.bytes,branchHead:scope.branchHead,epochId:scope.epochId});
+  sources.set(effectId,{documentId:scope.documentId,checkpoint:scope.branchHead,objectId:object.id,commandId:effectId,
+   envelope:object.bytes,policyHashes:['policy'],incomplete:true});
+  prevDep=effectId;
+ }
+ const checkpoint=liveDoc.export({mode:'snapshot'});
+ const expectedAuthority={version:2,scope:{kind:'household',id:scope.scopeId},record:{revision:1,acceptedParent:scope.branchHead,authorizationSnapshot:scope.authorizationSnapshot}};
+ const runtime={
+  LoroDoc,codec,decodeImportBlobMeta,scope,
+  authority:{provider:p,draftRotation:{resolved:{state:{events:[{rotation:{manifest:{version:7},grant:{eventHash:scope.branchHead}}}]}}}},
+  authorization:async()=>({expectedAuthority,signingKeyRefs:{a:'a'},pairedSeed}),
+  document:async()=>{const doc=new LoroDoc();doc.import(checkpoint);return {doc,revision:count,storedBytes:checkpoint};},
+  inspectUpdate:update=>{
+   const meta=decodeImportBlobMeta(update,true);
+   return {peer:[...meta.partialEndVersionVector.toJSON().keys()][0],frontiers:meta.startFrontiers,
+    predecessors:meta.startFrontiers.map(({peer,counter})=>`${peer}:${counter}`).sort()};
+  },
+  assertRecipeCommand:()=>{},
+  storage:{
+   listOutboundObjects:async()=>({ok:true,value:outbound}),
+   listStagedInbox:async()=>({ok:true,value:[]}),
+   getInboxApplication:async()=>({ok:true,value:null}),
+   readDisclosureSource:async(_scopeId,effectId)=>({ok:true,value:sources.get(effectId)??null})
+  }
+ };
+ const rebuilt=await replayAuthenticated({runtime,checkpoint,useDraftRotationSeed:true});
+ assert.equal(rebuilt.applied.length,count);
+ assert.equal(rebuilt.held.length,0);
+ assert.equal(rebuilt.doc.getMap('pantry:salt').get('name'),`Edit ${count}`);
+ const savedSource=sources.get('edit-260');
+ sources.delete('edit-260');
+ try{
+  await assert.rejects(()=>replayAuthenticated({runtime,checkpoint,useDraftRotationSeed:true}),/SOURCE_PROVENANCE_REQUIRED/);
+ }finally{sources.set('edit-260',savedSource);}
+});

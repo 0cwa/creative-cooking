@@ -186,8 +186,6 @@ export function householdTransfer({name,sodium,storage,master,provider,sessionSt
   if(!same(release.proposal,proposal))throw Error('INVALID_PROOF');
   const raw=await storage.readPairingAuthority(sc);
   if(!raw.ok||!raw.value)throw Error('STALE_AUTHORITY');
-  const {operationId}=householdReceiverIds(sodium,sc,deviceId);
-  const joined={name,storage,scope:sc,pin:confirmed.pin,confirmedParent:confirmed.head,provider,deviceId,operationId};
   const recoveryOperationId=proposal.item.event.proposalId;
   const prior=await storage.readDraftRotationRecipient(sc.id,recoveryOperationId);
   if(!prior.ok)throw Error(prior.error.code);
@@ -197,10 +195,8 @@ export function householdTransfer({name,sodium,storage,master,provider,sessionSt
    storage,scope:sc,pin:confirmed.pin,provider,sodium,LoroDoc,keys:localKeys,release,
    recipientDeviceId:deviceId,recipientAdultId:fresh?recoveringAdultId:adultId,wrappingSecret,
    signSelection:body=>sodium.crypto_sign_detached(body,signingSecret),
-   confirmedHead:eventHash,confirmedGrantHash:grantHash,expectedRevision:expected.revision,expectedSnapshot:parentSnapshot,recoveryRequest,recoveryRegistration,
-   prepareEnrollment:fresh?()=>prepareJoinedSequences(joined):undefined
+   confirmedHead:eventHash,confirmedGrantHash:grantHash,expectedRevision:expected.revision,expectedSnapshot:parentSnapshot,recoveryRequest,recoveryRegistration
   }));
-  if(fresh){const finalized=await finalizeJoinedSequences(joined);finalized.sequences.close();}
   return {acceptedHead:opened.head,scope:sc,replayed:!!prior.value};
  }
  return {publish,seal,publishedFiles,install,installExisting,installRecovery,installRecipeRecovery,installedRecovery,readRecoveryParent,completedProof(input){

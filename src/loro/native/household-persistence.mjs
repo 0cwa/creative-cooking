@@ -145,6 +145,9 @@ export function openNativeHouseholdPersistence({name, openDatabase, workspaceRun
         }
         const verified=await admission();
         if (!verified) throw Error('MISSING_ADMISSION');
+        if (mode === 'open' && verified.recovered) {
+          return {...verified, sequences:{reserve:() => { throw Error('READ_ONLY_WORKSPACE'); }, close:() => {}}};
+        }
         if ((verified.activatedPolicy || verified.adultRemoval || verified.draftRotation) && (enrollment?.stage !== 'active' || !activation || mayInitialize)) throw Error('MISSING_ENROLLMENT');
         if (mode === 'open' && (enrollment??legacy)?.stage === 'pending') throw Error('INCOMPLETE_ENROLLMENT');
         if((verified.installedSet || activation !== undefined)&&!enrollment&&!legacy)throw Error('MISSING_ENROLLMENT');

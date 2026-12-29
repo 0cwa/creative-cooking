@@ -124,11 +124,12 @@ async function withRotationFixture({owners,policy,guest},run){
    participant.master=master;
    participant.signing=signing;
    participant.withWrapping=use=>withSecrets(({wrappingSecret})=>use(wrappingSecret));
-   participant.readmission=(pin,{confirmed,credential,generation=1,recoveryImport,personalScopeId,personalPin}={})=>{
+   participant.readmission=(pin,{confirmed,credential,generation=1,recoveryImport,personalScopeId,personalPin,
+    prepareJoinedSequences=async()=>{},finalizeJoinedSequences=async()=>({sequences:{close(){}}})}={})=>{
     const {provider,runtime,service:rotation={}}=participant;
     const pins={list:async()=>confirmed?[confirmed]:[]};
     const transfer=householdTransfer({storage,scope,pin,provider,deviceId,master,sodium,LoroDoc,withSecrets,keys:pins,localKeys:keys(),adultId,
-     prepareJoinedSequences:async()=>{},finalizeJoinedSequences:async()=>({sequences:{close(){}}})});
+     prepareJoinedSequences,finalizeJoinedSequences});
     return householdReadmission({storage,scope,pin,provider,sodium,runtime,rotation,deviceId,signingKey,wrappingPublicKey,withSecrets,
      run:storage.recoveryTransaction,transfer,pins,keys:keys(),LoroDoc,personalScopeId,personalPin,
      recoveryImport:recoveryImport??{useContinuity:use=>use({owner:'gamma',generation},credential)}});
@@ -1525,7 +1526,9 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   assert.deepEqual(fresh.rows(),beforePin);
   await acceptHouseholdParent({storage:fresh.storage,provider:fresh.provider,bundle:sponsor.bundle,
    confirmedRootPin:pin,confirmedSelectedHead:retired.head,explicit:true});
-  const recipient=()=>fresh.readmission(pin,{confirmed,recoveryImport:importing()});
+  const noWriteCounter=()=>{throw Error('UNEXPECTED_WRITE_COUNTER');};
+  const recipient=()=>fresh.readmission(pin,{confirmed,recoveryImport:importing(),
+   prepareJoinedSequences:noWriteCounter,finalizeJoinedSequences:noWriteCounter});
   const author=a.readmission(pin),approver=b.readmission(pin);
   const request=await recipient().request({householdId:scope.id,sponsorParent:sponsor,explicit:true});
   const challenge=await author.issue({request,explicit:true});
@@ -1592,6 +1595,27 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   assert.equal(runtime.draftRotationWritable,false);
   assert.throws(()=>content.execute('unsupported-v8-write',[]),/READ_ONLY_WORKSPACE/);
   await assert.rejects(()=>runtime.executeBatch({},undefined,{withDisclosurePolicy:true}),/SOURCE_PROVENANCE_REQUIRED/);
+  const {expectedAuthority}=await runtime.authorization();
+  const {doc:v8Doc,revision:v8Rev}=await runtime.document();
+  const v8Cmd={version:1,kind:'pantry-create',commandId:'v8-storage-write',effectId:'v8-storage-write',
+   documentId:runtime.scope.documentId,payload:new TextEncoder().encode('{}'),dependencyEffectIds:[]};
+  const v8Header={version:3,suiteId:runtime.scope.suiteId,scopeId:scope.id,documentId:runtime.scope.documentId,
+   documentGeneration:runtime.scope.documentGeneration,branchHead:runtime.scope.branchHead,
+   policyHashes:runtime.scope.policyHashes,epochId:runtime.scope.epochId,authorDevice:fresh.deviceId,
+   deviceSequence:1,predecessorRefs:[],semanticEffectIds:['v8-storage-write'],sourceEffectIds:[],
+   disclosurePolicyHash:null,disclosurePolicyHashes:[],disclosureIncomplete:true,payloadKind:'loro-update-v1'};
+  const v8Object={id:'v8-storage-object',bytes:new TextEncoder().encode(JSON.stringify({header:v8Header}))};
+  const v8LocalCommit={scopeId:scope.id,operationId:'v8-storage-op',expectedAuthority,
+   documents:[{documentId:runtime.scope.documentId,bytes:v8Doc.export({mode:'snapshot'}),expectedRevision:v8Rev}],
+   commands:[v8Cmd],outbound:[{object:v8Object,branchHead:runtime.scope.branchHead,epochId:runtime.scope.epochId}]};
+  assert.equal((await fresh.storage.commitLocal(v8LocalCommit)).error?.code,'CONFLICT');
+  assert.equal((await fresh.storage.commitLocalWithDisclosurePolicy(v8LocalCommit,null,null)).error?.code,'CONFLICT');
+  assert.equal((await fresh.storage.stageInbox({scopeId:scope.id,source:'file:v8-storage-object',
+   expectedCursor:null,cursor:'v8-storage-object',object:v8Object},expectedAuthority,a.deviceId)).error,'CONFLICT');
+  const v8ImportCommit={version:2,scopeId:scope.id,operationId:'import:v8-storage-object',expectedAuthority,
+   itemId:'v8-storage-object',documents:v8LocalCommit.documents,commands:[v8Cmd],effectIds:['v8-storage-write']};
+  assert.equal((await fresh.storage.commitImport(v8ImportCommit,{authorDevice:a.deviceId,bytes:v8Object.bytes})).error?.code,'CONFLICT');
+  assert.equal((await fresh.storage.commitImportWithDisclosurePolicy(v8ImportCommit,v8Header,{objectId:v8Object.id,bytes:v8Object.bytes},null)).error?.code,'CONFLICT');
   assert.deepEqual(fresh.rows(),beforeUnsupportedWrite);
   const cooking=await content.readCooking();
   assert.deepEqual(cooking.separateRecipeIds,['broth','soup']);
@@ -1611,4 +1635,89 @@ test('imported archive recovers signed edits to the rotated recipe set after res
    assert.deepEqual(a.rows().find(next=>next.key===row.key),row);
   }
  });
+});
+
+test('invited multi-adult household exports verified draft-rotation parent for recovery',async()=>{
+ const {openNativeWorkspaceWith}=await import('../native/bootstrap-core.mjs');
+ const {prepareInitialPolicy,acceptInitialPolicy}=await import('../disclosure/setup.mjs');
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {join}=await import('node:path');
+ const {tmpdir}=await import('node:os');
+ const dir=mkdtempSync(join(tmpdir(),'invited-recovery-'));
+ const masters=new Map();
+ const openMaster=n=>({
+  exists:async id=>masters.has(`${n}/${id}`),
+  ensure:async id=>{if(!masters.has(`${n}/${id}`))masters.set(`${n}/${id}`,sodium.randombytes_buf(32));},
+  provision:async id=>{if(masters.has(`${n}/${id}`))throw Error('LOCKED');masters.set(`${n}/${id}`,sodium.randombytes_buf(32));},
+  wrap:async(id,p,a)=>{const k=masters.get(`${n}/${id}`);if(!k)throw Error('LOCKED');const nonce=sodium.randombytes_buf(24);return new Uint8Array([...nonce,...sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(p,a,null,nonce,k)]);},
+  unwrap:async(id,p,a)=>{const k=masters.get(`${n}/${id}`);if(!k)throw Error('LOCKED');return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null,p.slice(24),a,p.slice(0,24),k);},
+  close(){}
+ });
+ const openDatabase=name=>{
+  const db=new DatabaseSync(join(dir,`${name}.sqlite`));
+  return {executeSync:(q,p=[])=>{const s=db.prepare(q);return {rows:q.startsWith('SELECT')?s.all(...p):(s.run(...p),[])};},close:()=>db.close()};
+ };
+ const open=(name,create=false)=>openNativeWorkspaceWith({name,create,openDatabase,openMaster,sodium,LoroDoc,decodeImportBlobMeta,
+  randomUUID:()=>crypto.randomUUID(),sha256:async b=>sodium.to_hex(sodium.crypto_generichash(32,b))});
+ let alpha,beta,fresh;
+ try{
+  alpha=await open('inv-alpha',true);
+  beta=await open('inv-beta',true);
+  fresh=await open('inv-fresh',true);
+  await acceptInitialPolicy({service:alpha.disclosure,provider:alpha.disclosureProvider,deviceId:alpha.deviceId,
+   policy:await prepareInitialPolicy({service:alpha.disclosure}),explicit:true});
+  await alpha.executeHouseholdAction('seed-basil',[{version:1,kind:'pantry-create',commandId:'seed-basil',effectId:'seed-basil',
+   dependencyEffectIds:[],data:{itemId:'basil',name:'Invited basil',preference:3,author:alpha.deviceId,at}}]);
+  await alpha.householdContent.createRecipe('seed-soup',{id:'inv-soup',title:'Invited soup',portions:2,ingredients:[],steps:[],stepIds:[],createdAt:at,updatedAt:at});
+  const sponsor=alpha.householdPairing,joining=beta.householdPairing,houseScope={kind:'household',id:alpha.household.scope.scopeId};
+  const delegation=await sponsor.prepareDelegation({explicit:true});
+  const {item,eventHash}=await sponsor.prepareInvite({recipient:joining.identity,explicit:true});
+  await sponsor.acceptDelegation({agreement:{...delegation.agreement,acceptances:[delegation.acceptance]},explicit:true});
+  const {grant,manifest,seed,policyBundle,documents}=await sponsor.prepareGrant({item,explicit:true});
+  const ceremony=await sponsor.prepareCeremony({item,grant,manifest,seed,documents,explicit:true});
+  const parent=await sponsor.exportParent();
+  await joining.acceptParent({bundle:parent,confirmedRootPin:parent.rootPin,confirmedSelectedHead:parent.selectedHead,explicit:true});
+  const verified=await joining.verifyOffer({offer:{scope:houseScope,item,grant,ceremony,manifestVersion:5},confirmedHash:ceremony.oob.hash});
+  const initiator=sponsor.session({...ceremony,role:'initiator',confirmedHash:ceremony.oob.hash});
+  const responder=joining.session({...verified,role:'responder',confirmedHash:ceremony.oob.hash});
+  const [oa,ob]=await Promise.all([initiator.initialize(),responder.initialize()]);
+  const [ra,rb]=await Promise.all([initiator.respond(ob,0),responder.respond(oa,0)]);
+  const [aa,ab]=await Promise.all([initiator.acknowledge(rb,1),responder.acknowledge(ra,1)]);
+  await Promise.all([initiator.finish(ab,2),responder.finish(aa,2)]);
+  const selection={from:item.event.parentHead,to:eventHash,deviceId:alpha.deviceId,index:parent.state.selections.length};
+  selection.signature=sodium.to_hex(await alpha.disclosureProvider.sign(sponsor.identity.signingKey,domain('select-head',{root:parent.rootPin,householdId:houseScope.id,...selection})));
+  const published=await sponsor.transfer.publish({item,grant,manifest,seed,policyBundle,documents,
+   ceremonies:[{transcript:ceremony.transcript,guard:ceremony.guard,oob:ceremony.oob,context:ceremony.context,messages:(await initiator.evidence()).messages}],
+   existingCeremonies:[],selection});
+  const inviteBytes=await sponsor.transfer.seal({operationId:published.operationId,recipientDevice:beta.deviceId});
+  await joining.transfer.install({scope:houseScope,bytes:inviteBytes,documentSet:verified.documentSet});
+  await joining.selection.select(houseScope);
+  alpha.close();beta.close();
+  alpha=await open('inv-alpha');
+  beta=await open('inv-beta');
+  await beta.executeHouseholdAction('beta-mint',[{version:1,kind:'pantry-create',commandId:'beta-mint',effectId:'beta-mint',
+   dependencyEffectIds:[],data:{itemId:'mint',name:'Beta mint',preference:3,author:beta.deviceId,at}}]);
+  const reports=beta.householdCompromise.selected,{confirmation}=await reports.open();
+  const reportPlan=await reports.prepare(confirmation,alpha.deviceId);
+  const kept=reportPlan.operations.find(op=>op.effectId==='beta-mint');
+  assert.ok(kept);
+  const {reportHash}=await reports.sign(reportPlan,{suspectDevice:alpha.deviceId,documentId:kept.documentId,objectId:kept.objectId});
+  const {draftId}=await reports.saveDraft(confirmation,reportHash,[kept.effectId]);
+  const prepared=await beta.householdPairing.draftRotation.prepare({draftId,bindings:[],explicit:true});
+  const approved=await beta.householdPairing.draftRotation.approve({proposal:prepared.proposal,publisherParent:prepared.publisherParent,
+   confirmed:prepared.confirmation,explicit:true});
+  const rotated=await beta.householdPairing.draftRotation.publish({draftId,proposal:approved.proposal,
+   confirmed:approved.confirmation,explicit:true});
+  beta.close();
+  beta=await open('inv-beta');
+  assert.equal(beta.household.scope.branchHead,rotated.head);
+  const sponsorParent=await beta.householdPairing.exportParent();
+  assert.equal(sponsorParent.selectedHead,rotated.head);
+  assert.ok(sponsorParent.state.events.some(e=>e.admission?.ceremonies?.length));
+  await fresh.householdPairing.acceptParent({bundle:sponsorParent,confirmedRootPin:sponsorParent.rootPin,
+   confirmedSelectedHead:sponsorParent.selectedHead,explicit:true});
+ }finally{
+  alpha?.close();beta?.close();fresh?.close();
+  rmSync(dir,{recursive:true,force:true});
+ }
 });

@@ -72,24 +72,13 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
  const authenticatedUpdates=[];
  let size=checkpoint.length+(seed?.snapshot.length??0);
  if(size>MAX_BYTES)throw Error('TOO_LARGE');
- function include(id,bytes){
-  // The clear header only selects candidates. Each selected envelope is
-  // authenticated below, and the live document must have complete evidence.
-  let header;try{header=JSON.parse(decoder.decode(bytes)).header}catch{throw Error('MALFORMED_UPDATE')}
-  if(header?.branchHead!==scope.branchHead||header.epochId!==scope.epochId||header.documentId!==scope.documentId)return;
-  size+=bytes.length;
-  if(objects.length>=LIMIT||size>MAX_BYTES)throw Error('TOO_LARGE');
-  objects.push({id,bytes});
- }
- for(const row of outbound)if(row.branchHead===scope.branchHead&&row.epochId===scope.epochId)include(row.objectId,row.bytes);
- for(const item of inbox)if(required(await runtime.storage.getInboxApplication(scope.scopeId,item.itemId,useDraftRotationSeed?item.bytes:undefined)))include(item.itemId,item.bytes);
  const {doc:original,storedBytes}=await runtime.document(),entries=[],identities=new Map(),effects=new Set();
  if(useDraftRotationSeed&&(storedBytes?.length!==checkpoint.length||
     !checkpoint.every((byte,index)=>byte===storedBytes[index])))throw Error('SOURCE_CHANGED');
  const excludedRecipeCopies=new Set(),excluded=new Set(excludedEffectIds);
  let verifyRecipeSource;
 
- for(const object of objects) {
+ async function processEnvelope(object,updatesOut) {
   const opened=await runtime.codec.openContent(object.bytes,signingKeyRefs),h=opened.header;
   if(opened.object.id!==object.id || h.scopeId!==scope.scopeId || h.documentId!==scope.documentId || h.documentGeneration!==scope.documentGeneration || h.branchHead!==scope.branchHead || h.epochId!==scope.epochId || h.suiteId!==scope.suiteId || !same(h.policyHashes,scope.policyHashes) || !scope.acceptedAuthors.includes(h.authorDevice) || h.payloadKind!=='loro-update-v1' || h.semanticEffectIds.length!==1) throw Error('INVALID_AUTHORITY');
   let payload;try{payload=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(opened.value));}catch{throw Error('MALFORMED_UPDATE');}
@@ -131,23 +120,64 @@ export async function replayAuthenticated({runtime,checkpoint,excludedEffectIds=
    }
   }
   checkPreconditions(prior,command,{importing:true,recipeSource:linked?.source});
-  if(verifyCheckpointHistory)authenticatedUpdates.push(update);
+  if(verifyCheckpointHistory)updatesOut.push(update);
   const marker=original.getMap('domain-effects').get(command.effectId);
   if(!marker?.command || !same(marker.command,command))throw Error('INSUFFICIENT_EVIDENCE');
   const old=identities.get(command.commandId);
-  if(old){if(!same(old,command))throw Error('CONFLICT');continue;}
+  if(old){if(!same(old,command))throw Error('CONFLICT');return;}
   if(effects.has(command.effectId))throw Error('CONFLICT');identities.set(command.commandId,command);effects.add(command.effectId);
-  entries.push({authorDevice:h.authorDevice,command,sourcePeer:meta.peer,sourceCounter:runtime.decodeImportBlobMeta(update,true).partialStartVersionVector.toJSON().get(meta.peer)??0,prior:new Set(Object.keys(prior.getMap('domain-effects').toJSON()))});
+  entries.push({authorDevice:h.authorDevice,command,...(useDraftRotationSeed?{}:{sourcePeer:meta.peer,sourceCounter:runtime.decodeImportBlobMeta(update,true).partialStartVersionVector.toJSON().get(meta.peer)??0,prior:new Set(Object.keys(prior.getMap('domain-effects').toJSON()))})});
  }
+
  const seedDoc=new runtime.LoroDoc(),seedIds=new Map();if(seed){seedDoc.import(seed.snapshot);for(const x of seed.seed.identities)seedIds.set(x.effectId,x.commandId)}
  let authenticated;
- if(verifyCheckpointHistory){
+ if(useDraftRotationSeed){
+  // Verify the complete committed v7 history in bounded batches so routine
+  // edits beyond the 256-envelope / 1 MiB review-tool cap can still recover.
   authenticated=new runtime.LoroDoc();
-  const imports=seed?[seed.snapshot,...authenticatedUpdates]:authenticatedUpdates;
-  if(imports.length&&authenticated.importBatch(imports).pending?.size)throw Error('INSUFFICIENT_EVIDENCE');
+  if(seed&&authenticated.import(seed.snapshot).pending?.size)throw Error('INSUFFICIENT_EVIDENCE');
+  let batch=[],batchBytes=0;
+  const flushBatch=async()=>{
+   if(!batch.length)return;
+   const batchUpdates=[];
+   for(const object of batch)await processEnvelope(object,batchUpdates);
+   if(batchUpdates.length)authenticated.importBatch(batchUpdates);
+   batch=[];batchBytes=0;
+  };
+  const enqueue=async(id,rawBytes)=>{
+   let header;try{header=JSON.parse(decoder.decode(rawBytes)).header}catch{throw Error('MALFORMED_UPDATE')}
+   if(header?.branchHead!==scope.branchHead||header.epochId!==scope.epochId||header.documentId!==scope.documentId)return;
+   if(rawBytes.length>MAX_BYTES)throw Error('TOO_LARGE');
+   if(batch.length>=LIMIT||(batch.length&&batchBytes+rawBytes.length>MAX_BYTES))await flushBatch();
+   batch.push({id,bytes:rawBytes});batchBytes+=rawBytes.length;
+  };
+  for(const row of outbound)if(row.branchHead===scope.branchHead&&row.epochId===scope.epochId)await enqueue(row.objectId,row.bytes);
+  for(const item of inbox)if(required(await runtime.storage.getInboxApplication(scope.scopeId,item.itemId,item.bytes)))await enqueue(item.itemId,item.bytes);
+  await flushBatch();
   const provider=runtime.authority.provider;
   if(!same(await policyBaseline(authenticated,provider),await policyBaseline(original,provider)))
    throw Error('INSUFFICIENT_EVIDENCE');
+ }else{
+  function include(id,rawBytes){
+   // The clear header only selects candidates. Each selected envelope is
+   // authenticated below, and the live document must have complete evidence.
+   let header;try{header=JSON.parse(decoder.decode(rawBytes)).header}catch{throw Error('MALFORMED_UPDATE')}
+   if(header?.branchHead!==scope.branchHead||header.epochId!==scope.epochId||header.documentId!==scope.documentId)return;
+   size+=rawBytes.length;
+   if(objects.length>=LIMIT||size>MAX_BYTES)throw Error('TOO_LARGE');
+   objects.push({id,bytes:rawBytes});
+  }
+  for(const row of outbound)if(row.branchHead===scope.branchHead&&row.epochId===scope.epochId)include(row.objectId,row.bytes);
+  for(const item of inbox)if(required(await runtime.storage.getInboxApplication(scope.scopeId,item.itemId)))include(item.itemId,item.bytes);
+  for(const object of objects)await processEnvelope(object,authenticatedUpdates);
+  if(verifyCheckpointHistory){
+   authenticated=new runtime.LoroDoc();
+   const imports=seed?[seed.snapshot,...authenticatedUpdates]:authenticatedUpdates;
+   if(imports.length&&authenticated.importBatch(imports).pending?.size)throw Error('INSUFFICIENT_EVIDENCE');
+   const provider=runtime.authority.provider;
+   if(!same(await policyBaseline(authenticated,provider),await policyBaseline(original,provider)))
+    throw Error('INSUFFICIENT_EVIDENCE');
+  }
  }
  const base=new runtime.LoroDoc();
  if(checkpoint.length){

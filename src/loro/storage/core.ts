@@ -2033,6 +2033,9 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     }
   }
   private async local(tx: Tx, c: LocalCommit, inputKey: string, linked?:Map<string,ReadonlySet<string>>) {
+    const head=c.expectedAuthority.record?.acceptedParent;
+    if(head&&await this.draftRotationManifestVersion(tx,c.scopeId,head)===8)conflict();
+    for(const doc of c.documents)if((await this.draftRotationSeed(tx,c.scopeId,doc.documentId))?.version===8)conflict();
     await this.identities(tx,c);
     await this.requireDependencies(tx,c.scopeId,c.commands,linked);
     const outcome = await this.documents(tx,c.scopeId,c.documents,c.expectedAuthority.record?.acceptedParent ?? null);
@@ -2111,11 +2114,7 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       return {ok:true as const,value};
     });}catch(error){return fail(mapError(error));}
   }
-  /** Cooking commits recheck dependencies against the same immutable publisher
-   * proof that the runtime authenticated before preparing the command. */
-  private async draftRotationSeed(tx:Tx,scope:string,documentId:string) {
-    const head=await tx.get(key('document-owner',scope,documentId));
-    if(!head)return null;
+  private async draftRotationManifestVersion(tx:Tx,scope:string,head:string):Promise<7|8|null> {
     const catalog=await tx.get(key('projection-document-set',scope,head));
     if(!catalog)return null;
     const {operationId}=catalog;
@@ -2124,6 +2123,26 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     if(!publication&&!recipient)return null;
     const saved=publication??recipient!;
     if(!sameRecord(catalog,adultRemovalCatalog(saved))||saved.next.acceptedParent!==head)return corrupt();
+    try {
+      const proof=publication?.proof??recipient!.publisherProof;
+      const [,purpose,data]=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(proof));
+      const version=data?.body?.manifest?.version;
+      if(purpose!=='draft-rotation-publication-v1'||![7,8].includes(version))return corrupt();
+      return version as 7|8;
+    } catch {return corrupt();}
+  }
+  /** Cooking commits recheck dependencies against the same immutable publisher
+   * proof that the runtime authenticated before preparing the command. */
+  private async draftRotationSeed(tx:Tx,scope:string,documentId:string) {
+    const head=await tx.get(key('document-owner',scope,documentId));
+    if(!head)return null;
+    const version=await this.draftRotationManifestVersion(tx,scope,head);
+    if(version===null)return null;
+    const catalog=await tx.get(key('projection-document-set',scope,head));
+    const {operationId}=catalog;
+    const publication:AdultRemovalPublication|undefined=await tx.get(key('draft-rotation-publication',scope,operationId));
+    const recipient:AdultRemovalRecipient|undefined=await tx.get(key('draft-rotation-recipient',scope,operationId));
+    const saved=publication??recipient!;
     const index=saved.documents.findIndex(document=>document.documentId===documentId);
     let document:any;
     try {
@@ -2136,7 +2155,7 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       !denseArray(document.seed?.identities,identity=>validId(identity?.commandId)&&validId(identity?.effectId))||
       !(document.policyBundle===null||denseArray(document.policyBundle?.entries,
         entry=>validId(entry?.effectId)&&denseArray(entry?.policyHashes,validId))))return corrupt();
-    return {identities:document.seed.identities as {commandId:string;effectId:string}[],
+    return {version,identities:document.seed.identities as {commandId:string;effectId:string}[],
       entries:(document.policyBundle?.entries??[]) as {effectId:string;policyHashes:string[]}[]};
   }
   private async disclosureDependency(tx:Tx,scope:string,documentId:string,effectId:string,visiting=new Set<string>()):Promise<{policyHashes:string[],incomplete:boolean}>{
@@ -2460,6 +2479,8 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     expectedAuthority=snapshot(expectedAuthority);
     try { return await this.run(true,async tx => {
       if(expectedAuthority)await this.requireAuthority(tx,expectedAuthority);
+      const stageHead=expectedAuthority?.record?.acceptedParent??(await tx.get(key('pairing-authority','household',item.scopeId)))?.acceptedParent;
+      if(stageHead&&await this.draftRotationManifestVersion(tx,item.scopeId,stageHead)===8)conflict();
       const cursorKey = key('cursor',item.scopeId,item.source), itemKey = key('inbox',item.scopeId,item.object.id);
       const cursor = await tx.get(cursorKey), old = await tx.get(itemKey);
       if (authorDevice !== undefined) {
@@ -2479,7 +2500,10 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     const k=storageOperationKey(c,'import');if(!k.ok)return fail(k.error);c=snapshot(c);header=snapshot(header);verified=snapshot(verified);publication=snapshot(publication);recipeSources=snapshot(recipeSources);if(!verified||verified.objectId!==c.itemId||!(verified.bytes instanceof Uint8Array)||c.commands.length!==1||(['shopping-item-create','shopping-item-field','shopping-list-field'].includes(c.commands[0].kind)&&header?.version!==4)||!['recipe-create','recipe-field','recipe-ingredient-add','recipe-ingredient-field','recipe-step-add','recipe-step-field','pantry-create','pantry-field','shopping-list-create','shopping-cycle-start','shopping-item-put','shopping-item-create','shopping-item-field','shopping-list-field','purchase','purchase-correction'].includes(c.commands[0].kind)||c.expectedAuthority.scope.kind!=='household'||!object(header)||![2,3,4].includes(header.version)||(header.version===3&&header.disclosureIncomplete!==true||header.version===4&&typeof header.disclosureIncomplete!=='boolean')||!(validId(header.disclosurePolicyHash)||((header.version===3||header.version===4&&header.disclosureIncomplete)&&header.disclosurePolicyHash===null))||!(expectedActiveHash===null||validId(expectedActiveHash))||!denseArray(header.disclosurePolicyHashes,validId)||!denseArray(header.sourceEffectIds,validId))return fail('MALFORMED');
     try{return await this.run(true,async tx=>{const scope=c.scopeId,head=c.expectedAuthority.record?.acceptedParent,command=c.commands[0],inbox=await tx.get(key('inbox',scope,c.itemId));if(!inbox||!sameBytes(inbox.bytes,verified.bytes))conflict();let staged:any;try{staged=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(inbox.bytes))}catch{conflict()}if(JSON.stringify(staged.header)!==JSON.stringify(header))conflict();if(header.scopeId!==scope||header.documentId!==command.documentId||header.branchHead!==head||JSON.stringify(header.semanticEffectIds)!==JSON.stringify([command.effectId])||JSON.stringify(header.sourceEffectIds)!==JSON.stringify([...command.dependencyEffectIds].sort()))conflict();
       const op=key('import',scope,c.operationId),old=await tx.get(op);if(old){if(old.inputKey!==k.value||!old.outcome)conflict();await this.completedImport(tx,c,k.value);const prior=await this.validatedDisclosureSource(tx,scope,command.effectId);if(!prior||prior.commandId!==command.commandId||prior.objectId!==verified.objectId||!sameBytes(prior.envelope,verified.bytes)||JSON.stringify(prior.policyHashes)!==JSON.stringify(header.disclosurePolicyHashes))conflict();validateOutcome(old.outcome,c.documents);return {ok:true as const,value:{outcome:old.outcome,replayed:true}}}
-      await this.requireAuthority(tx,c.expectedAuthority);await this.requireIncomingAuthor(tx,scope,header.authorDevice);if(await tx.get(key('applied',scope,c.itemId))!==undefined)conflict();if(((await tx.get(key('disclosure-active',scope)))??null)!==expectedActiveHash)conflict();if((header.version===2||header.version===4&&!header.disclosureIncomplete)&&expectedActiveHash!==header.disclosurePolicyHash)conflict();if(expectedActiveHash!==null){const activePolicy=await tx.get(key('disclosure-policy',scope,expectedActiveHash));if(!activePolicy||activePolicy.policyHash!==expectedActiveHash||activePolicy.policy?.scope?.id!==scope||((header.version===2||header.version===4&&!header.disclosureIncomplete)&&activePolicy.policy?.checkpoint!==head))conflict()}
+      await this.requireAuthority(tx,c.expectedAuthority);
+      if(head&&await this.draftRotationManifestVersion(tx,scope,head)===8)conflict();
+      for(const doc of c.documents)if((await this.draftRotationSeed(tx,scope,doc.documentId))?.version===8)conflict();
+      await this.requireIncomingAuthor(tx,scope,header.authorDevice);if(await tx.get(key('applied',scope,c.itemId))!==undefined)conflict();if(((await tx.get(key('disclosure-active',scope)))??null)!==expectedActiveHash)conflict();if((header.version===2||header.version===4&&!header.disclosureIncomplete)&&expectedActiveHash!==header.disclosurePolicyHash)conflict();if(expectedActiveHash!==null){const activePolicy=await tx.get(key('disclosure-policy',scope,expectedActiveHash));if(!activePolicy||activePolicy.policyHash!==expectedActiveHash||activePolicy.policy?.scope?.id!==scope||((header.version===2||header.version===4&&!header.disclosureIncomplete)&&activePolicy.policy?.checkpoint!==head))conflict()}
       const receipts=new Map(recipeSources.map(source=>[source.consumerEffectId,source]));
       if(receipts.size!==recipeSources.length)conflict();
       const linked=await this.requireShoppingRecipeSource(tx,c,command,header,receipts);
@@ -2509,6 +2533,9 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       const op = key('import',c.scopeId,c.operationId), old = await tx.get(op);
       if (old !== undefined) { if (old.inputKey !== k.value || !old.outcome) conflict(); await this.completedImport(tx,c,k.value); validateOutcome(old.outcome,c.documents); return {ok:true,value:{outcome:old.outcome,replayed:true}}; }
       await this.requireAuthority(tx,c.expectedAuthority);
+      const importHead=c.expectedAuthority.record?.acceptedParent;
+      if(importHead&&await this.draftRotationManifestVersion(tx,c.scopeId,importHead)===8)conflict();
+      for(const doc of c.documents)if((await this.draftRotationSeed(tx,c.scopeId,doc.documentId))?.version===8)conflict();
       if (incoming) await this.requireIncomingAuthor(tx,c.scopeId,incoming.authorDevice);
       if (inbox === undefined || await tx.get(key('applied',c.scopeId,c.itemId)) !== undefined) conflict();
       for (const command of c.commands) {

@@ -84,8 +84,9 @@ export async function verifyDraftRotationSuccessor(options) {
 }
 
 function checkPublicDraftHistory(state,manifest) {
- // Historical ceremony and recovery evidence can carry recipient ciphertext or private references.
- if(state.events?.some(e=>e.ownDevice || e.rotation || e.admission?.ceremonies || e.admission?.existingCeremonies)) throw Error('UNSUPPORTED_PUBLIC_HISTORY');
+ // Historical own-device and rotation evidence are not supported in public draft parent proofs.
+ // Verified adult invitations follow the existing public-export rules via requirePublicRecipeHistory.
+ if(state.events?.some(e=>e.ownDevice || e.rotation)) throw Error('UNSUPPORTED_PUBLIC_HISTORY');
  requirePublicRecipeHistory(state,new Set(manifest?.entries?.map(e=>e.recipeId).filter(id=>id!==null)));
 }
 
