@@ -710,15 +710,15 @@ export default function ChefScreen() {
 }
 
 const styles = StyleSheet.create({
-  header: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 8, flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center' },
+  header: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 12, flexDirection: 'row', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', alignItems: 'center' },
   eyebrow: { fontSize: 11, letterSpacing: 1.5, fontWeight: '800', color: '#94a3b8' },
   title: { fontSize: 34, lineHeight: 39, fontWeight: '800', color: '#172033' },
-  headerActions: { flexDirection: 'row', gap: 8 },
-  historyButton: { height: 42, borderRadius: 21, backgroundColor: '#f1f5f9', paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  historyButton: { minHeight: 44, borderRadius: 22, backgroundColor: '#f1f5f9', paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
   historyText: { fontSize: 13, color: '#475569', fontWeight: '700' },
-  newChatButton: { height: 42, borderRadius: 21, backgroundColor: '#e2e8f0', paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
+  newChatButton: { minHeight: 44, borderRadius: 22, backgroundColor: '#e2e8f0', paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
   newChatText: { fontSize: 13, color: '#334155', fontWeight: '700' },
-  iconButton: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center' },
+  iconButton: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center' },
   contextStrip: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 8, flexWrap: 'wrap' },
   contextChip: { minHeight: 38, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7, backgroundColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center' },
   contextChipActive: { backgroundColor: '#166534' },
