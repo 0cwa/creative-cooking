@@ -239,3 +239,84 @@ test('joined draft-rotated browser workspace reopens writable with retained byte
     generation: 3,
   });
 });
+
+test('stale tabs cannot send reviewed Cloud Chef or Settings external requests after another tab switches households', async ({page, context}) => {
+  test.setTimeout(90000);
+  page.setDefaultTimeout(15000);
+  const endpoint = 'https://openrouter.ai/api/v1/chat/completions';
+  const sent = [];
+  let created, chefTab, settingsTab;
+  try {
+    await page.goto('/');
+    created = await page.evaluate(async () => (await import('/src/loro/app/admission-bootstrap-browser.mjs')).run({ui:true}));
+    await page.goto('/creative-cooking/');
+    await expect(page.getByTestId('pantry-local-persistence-status')).toHaveText('Saved locally');
+    await page.getByRole('button', {name:'Open settings'}).click();
+    await openHouseholdTools(page);
+    await page.getByLabel('Permitted external recipient endpoint').fill(endpoint);
+    await page.getByRole('button', {name:'Review policy change'}).click();
+    await page.getByRole('button', {name:'Accept policy change'}).click();
+    await expect(page.getByRole('button', {name:'Accept policy change'})).toHaveCount(0);
+    await page.goto('/creative-cooking/');
+    await page.getByLabel('Ingredient and details').fill('Switch carrot');
+    await page.getByLabel('Add ingredient').click();
+    await expect(page.getByTestId('pantry-local-persistence-status')).toHaveText('Saved locally');
+    await page.evaluate(() => localStorage.setItem('creative-cooking-openrouter-key', 'fixture-key'));
+
+    chefTab = await context.newPage();
+    settingsTab = await context.newPage();
+    for (const tab of [chefTab, settingsTab]) {
+      tab.setDefaultTimeout(15000);
+      await tab.route(endpoint, async (route) => {
+        sent.push(route.request().postData());
+        await route.fulfill({status:200, headers:{'content-type':'application/json','access-control-allow-origin':'*'}, body:'{}'});
+      });
+    }
+
+    await chefTab.goto('/creative-cooking/chef');
+    await chefTab.getByRole('button', {name:'Cloud Chef (reviewed shared request)', exact:true}).click();
+    await chefTab.getByRole('button', {name:'Ask Chef using selected shared ingredients'}).click();
+    await chefTab.getByLabel('Share Switch carrot').click();
+    await chefTab.getByRole('button', {name:'Prepare shared Chef request'}).click();
+    await expect(chefTab.getByRole('button', {name:'Approve and send this exact request'})).toBeVisible();
+
+    await settingsTab.goto('/creative-cooking/settings');
+    await openHouseholdTools(settingsTab);
+    await settingsTab.getByRole('button', {name:'Review an external cooking request'}).click();
+    await settingsTab.getByLabel('Include Switch carrot').click();
+    await settingsTab.getByLabel('Recipient', {exact:true}).fill(endpoint);
+    await settingsTab.getByLabel('Endpoint', {exact:true}).fill(endpoint);
+    await settingsTab.getByLabel('Model', {exact:true}).fill('openrouter/free');
+    await settingsTab.getByRole('button', {name:'Prepare exact review'}).click();
+    await settingsTab.getByRole('button', {name:'Record my exact review'}).click();
+    await expect(settingsTab.getByRole('button', {name:'Send reviewed request'})).toBeVisible();
+
+    // Switch households in the first tab while both reviews are waiting on screen.
+    await page.getByRole('button', {name:'Open settings'}).click();
+    await openHouseholdTools(page);
+    await page.getByRole('button', {name:'Show device identity'}).click();
+    await page.getByRole('button', {name:'Open this shared household'}).click();
+    await expect(page.getByText('Proof onion', {exact:true})).toBeVisible();
+
+    await chefTab.getByRole('button', {name:'Approve and send this exact request'}).click();
+    await expect(chefTab.getByRole('alert')).toContainText('Another tab switched households');
+
+    await settingsTab.getByRole('button', {name:'Send reviewed request'}).click();
+    await expect(settingsTab.getByRole('alert')).toContainText('HOUSEHOLD_SELECTION_CHANGED');
+    expect(sent).toEqual([]);
+  } finally {
+    await chefTab?.close();
+    await settingsTab?.close();
+    if (created) {
+      await page.goto('/');
+      await page.evaluate(async (name) => {
+        localStorage.clear();
+        const names = (await indexedDB.databases()).map(x => x.name).filter(x => x && (x.startsWith(name) || x.startsWith('joined-') && x.endsWith('-sequences')));
+        await Promise.all(names.map(n => new Promise((resolve, reject) => {
+          const q = indexedDB.deleteDatabase(n);
+          q.onsuccess = resolve; q.onerror = () => reject(q.error); q.onblocked = () => reject(Error('blocked'));
+        })));
+      }, created.name);
+    }
+  }
+});

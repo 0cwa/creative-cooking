@@ -114,8 +114,6 @@ export default function SettingsScreen() {
 
   const provider = providerMetadata(app.settings.providerId);
   const capabilities = modelCapabilities(app.settings.providerId, app.settings.model);
-  // Cloud Chef stays off until shared Chef requests pass their security review.
-  const cloudChefUnavailable = true;
   const browserDictationAvailable = browserDictationSupport?.available === true;
   const whisperDictationReady = whisperCapability?.available === true && whisperModelCached === true;
 
@@ -807,11 +805,9 @@ export default function SettingsScreen() {
             {Platform.OS === 'web' && <DisclosureControls items={app.pantry} />}
         </SettingsDisclosure>
 
-        <SettingsDisclosure title={cloudChefUnavailable ? "Saved cloud connections" : "Chef provider"} initiallyOpen={!cloudChefUnavailable} subtitle={cloudChefUnavailable
-          ? 'Cloud Chef is temporarily unavailable. You can manage previously saved keys here. New connections are unavailable while cloud replies are disabled. Recipe ideas and Local Chef do not need a key.'
-          : 'Choose a cloud provider and bring your own API key. Credentials stay outside ordinary app state and backups.'}>
-          <Text style={styles.label}>{cloudChefUnavailable ? 'Saved provider preference' : 'Provider'}</Text>
-          {cloudChefUnavailable && <Text style={styles.help}>Choose which provider’s settings and saved key to manage. This changes your saved provider preference; it does not enable cloud replies.</Text>}
+        <SettingsDisclosure title="Saved cloud connections" initiallyOpen={false} subtitle="Optional cloud provider keys for reviewed shared Chef requests. Credentials stay outside ordinary app state and backups. Recipe ideas and Local Chef do not need a key.">
+          <Text style={styles.label}>Provider</Text>
+          <Text style={styles.help}>Choose a cloud provider and bring your own API key. External requests only send pantry ingredients you explicitly select and approve after permitting the endpoint in your household processing policy.</Text>
           <View style={styles.providerGrid}>
             {CLOUD_PROVIDER_IDS.map((providerId) => {
               const option = providerMetadata(providerId);
@@ -838,7 +834,6 @@ export default function SettingsScreen() {
             <Text style={[styles.status, hasKey && styles.statusConnected]}>{hasKey ? 'Key saved' : 'No key saved'}</Text>
           </View>
 
-          {!cloudChefUnavailable && <>
           {app.settings.providerId === 'openrouter' && Platform.OS === 'web' && (
             <Pressable accessibilityRole="button" onPress={() => void beginOpenRouterOAuth().catch((error) => Alert.alert('Could not connect', String(error)))} style={styles.primaryButton}>
               <Text style={styles.primaryButtonText}>Connect OpenRouter</Text>
@@ -866,7 +861,6 @@ export default function SettingsScreen() {
               <Text style={styles.smallButtonText}>Save</Text>
             </Pressable>
           </View>
-          </>}
 
           {hasKey && (
             <>
@@ -913,7 +907,7 @@ export default function SettingsScreen() {
           </Text>
 
           <View style={styles.capabilityBox}>
-            <Text style={styles.capabilityTitle}>{cloudChefUnavailable ? 'Saved model settings · cloud replies unavailable' : 'Model capabilities'}</Text>
+            <Text style={styles.capabilityTitle}>Model capabilities</Text>
             <Text style={styles.help}>Tool calling: {supportLabel(capabilities.toolCalling)} · Streaming: {supportLabel(capabilities.streaming)} · Structured output: {supportLabel(capabilities.structuredOutput)} · Free/free-tier: {supportLabel(capabilities.freeTier)}</Text>
             {capabilities.toolCalling === false && (
               <Text style={styles.warning}>This model supports text suggestions only. It cannot change Pantry or save recipes.</Text>
@@ -926,7 +920,7 @@ export default function SettingsScreen() {
           ) : (
             <View style={styles.capabilityBox}>
               <Text style={styles.capabilityTitle}>Experimental local Chef is active</Text>
-              <Text style={styles.help}>Local Chef uses a downloaded model in this browser. Cloud replies remain unavailable for this kitchen.</Text>
+              <Text style={styles.help}>Local Chef uses a downloaded model in this browser. Choose a cloud provider above if you want to prepare reviewed shared requests instead.</Text>
             </View>
           )}
         </SettingsDisclosure>

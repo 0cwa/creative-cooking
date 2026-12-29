@@ -51,7 +51,7 @@ function BootTasks() {
           app.updateSettings({ providerId: 'openrouter', model: 'openrouter/free' });
           Alert.alert(
             'Shared OpenRouter key connected',
-            'The shared provider key is saved on this device. Cloud Chef is currently unavailable for this kitchen. Anyone with the complete share link can use that key until it is revoked.'
+            'The shared provider key is saved on this device. Permit the endpoint under Household processing policy in Settings to use reviewed Cloud Chef requests. Anyone with the complete share link can use that key until it is revoked.'
           );
         }
       } catch (error) {
@@ -62,7 +62,7 @@ function BootTasks() {
         const connected = await finishOpenRouterOAuthFromLocation();
         if (connected) {
           app.updateSettings({ providerId: 'openrouter', model: 'openrouter/free' });
-          Alert.alert('OpenRouter connected', 'Your provider key is saved on this device. Cloud Chef is currently unavailable for this kitchen.');
+          Alert.alert('OpenRouter connected', 'Your provider key is saved on this device. Permit the endpoint under Household processing policy in Settings to use reviewed Cloud Chef requests.');
         }
       } catch (error) {
         Alert.alert('OpenRouter sign-in failed', error instanceof Error ? error.message : 'Unknown error');

@@ -18,7 +18,7 @@ test('Chef clearly saves private notes without promising or requesting an AI rep
 
   await expect(page.getByRole('heading', {name:'Private cooking notes', exact:true})).toBeVisible();
   await expect(page.getByText(/saving a note does not request an AI reply/)).toBeVisible();
-  await expect(page.getByText(/Cloud Chef is currently unavailable in this workspace/)).toBeVisible();
+  await expect(page.getByText(/Cloud Chef requests are optional/)).toBeVisible();
   const save = button(page, 'Save note');
   await expect(save).toHaveText('Save note');
   await expect(save).toBeDisabled();
@@ -32,7 +32,7 @@ test('Chef clearly saves private notes without promising or requesting an AI rep
   await expect(page.getByRole('button', {name:/Edit meal context/})).toHaveCount(0);
   await expect(button(page, 'Pantry only')).toHaveCount(0);
   await expect(button(page, 'Shopping allowed')).toHaveCount(0);
-  await expect(button(page, 'Why is cloud Chef unavailable?')).toHaveAttribute('aria-expanded', 'false');
+  await expect(button(page, 'Cloud Chef (reviewed shared request)')).toHaveAttribute('aria-expanded', 'false');
 
   await page.getByLabel('Private cooking note').fill('Try lemon zest in the bean soup next time.');
   await save.click();

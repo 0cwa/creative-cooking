@@ -6,7 +6,7 @@ export const sharedChefSystemPrompt=SYSTEM;
 /** This session is owned by the built-in provider run. Its only app-sourced
  * input is the selected, verified pantry projection; private messages and
  * settings are never passed to that run. Every tool round calls this gate. */
-export function createReviewedProviderSession({gateway,runtime,service,provider,selection,providerId,confirm,onOutcome,randomId}) {
+export function createReviewedProviderSession({gateway,runtime,service,provider,selection,providerId,confirm,onOutcome,randomId,withCurrent=use=>use()}) {
  selection=structuredClone(selection);if(typeof confirm!=='function'||typeof randomId!=='function')throw Error('MALFORMED');
  let round=0;
  const check=(base,request)=>{
@@ -24,10 +24,16 @@ export function createReviewedProviderSession({gateway,runtime,service,provider,
  return async(request,send)=>{
   request=structuredClone(request);if(typeof send!=='function')throw Error('MALFORMED');const initial=await gateway.prepare(selection);check(initial,request);
   const draft={...initial,body:request.body,payloadHash:await hash(provider,'http-body',request.body)};if(await confirm(structuredClone(draft))!==true)throw Error('REVIEW_DECLINED');
-  const fresh=await gateway.prepare(selection);if(!same(initial,fresh))throw Error('REVIEW_DRIFT');check(fresh,request);
-  const {context}=await service.active(),device=runtime.scope.authorDevice,author=context.verified.nodes.get(context.current.activeHead).devices.find(d=>d.deviceId===device&&d.active);if(!author)throw Error('INVALID_AUTHORITY');const id=randomId();if(typeof id!=='string'||!id)throw Error('MALFORMED');const unsigned={id,requestNonce:id,...draft,actor:author.adultId,device,kind:draft.disagreements.length?'override':'review'},signature=await provider.sign(context.resolved.signingKeyRefs[device],reviewBytes(unsigned));if(!(signature instanceof Uint8Array)||signature.length!==64)throw Error('INVALID_PROOF');const record={...unsigned,signature:hex(signature)};
-  must(await runtime.storage.saveDisclosureReview({expectedAuthority:context.resolved.expectedAuthority,policyHash:draft.currentPolicyHash,documentId:draft.documentId,documentRevision:draft.documentRevision,record}));
-  const transition={expectedAuthority:context.resolved.expectedAuthority,policyHash:draft.currentPolicyHash,documentId:draft.documentId,documentRevision:draft.documentRevision,reviewId:id,from:'reviewed',to:'unknown'};must(await runtime.storage.transitionDisclosureReview(transition));
-  let response;try{response=await send()}catch(error){onOutcome?.({state:'unknown'});throw Object.assign(new Error('DELIVERY_UNKNOWN'),{cause:error})}const state=response.ok?'sent':'failed';try{must(await runtime.storage.transitionDisclosureReview({...transition,from:'unknown',to:state}))}catch{onOutcome?.({state:'unknown',status:response.status});throw Error('DELIVERY_PERSISTENCE_UNKNOWN')}onOutcome?.({state,status:response.status});round++;return response;
+  const {transition,pendingResponse}=await withCurrent(async()=>{
+   const fresh=await gateway.prepare(selection,{locked:true});if(!same(initial,fresh))throw Error('REVIEW_DRIFT');check(fresh,request);
+   const {context}=await service.active(),device=runtime.scope.authorDevice,author=context.verified.nodes.get(context.current.activeHead).devices.find(d=>d.deviceId===device&&d.active);if(!author)throw Error('INVALID_AUTHORITY');const id=randomId();if(typeof id!=='string'||!id)throw Error('MALFORMED');const unsigned={id,requestNonce:id,...draft,actor:author.adultId,device,kind:draft.disagreements.length?'override':'review'},signature=await provider.sign(context.resolved.signingKeyRefs[device],reviewBytes(unsigned));if(!(signature instanceof Uint8Array)||signature.length!==64)throw Error('INVALID_PROOF');const record={...unsigned,signature:hex(signature)};
+   must(await runtime.storage.saveDisclosureReview({expectedAuthority:context.resolved.expectedAuthority,policyHash:draft.currentPolicyHash,documentId:draft.documentId,documentRevision:draft.documentRevision,record}));
+   const nextTransition={expectedAuthority:context.resolved.expectedAuthority,policyHash:draft.currentPolicyHash,documentId:draft.documentId,documentRevision:draft.documentRevision,reviewId:id,from:'reviewed',to:'unknown'};must(await runtime.storage.transitionDisclosureReview(nextTransition));
+   let nextResponse;
+   try{nextResponse=Promise.resolve(send())}catch(error){nextResponse=Promise.reject(error)}
+   nextResponse.catch(()=>{});
+   return {transition:nextTransition,pendingResponse:nextResponse};
+  });
+  let response;try{response=await pendingResponse}catch(error){onOutcome?.({state:'unknown'});throw Object.assign(new Error('DELIVERY_UNKNOWN'),{cause:error})}const state=response.ok?'sent':'failed';try{must(await runtime.storage.transitionDisclosureReview({...transition,from:'unknown',to:state}))}catch{onOutcome?.({state:'unknown',status:response.status});throw Error('DELIVERY_PERSISTENCE_UNKNOWN')}onOutcome?.({state,status:response.status});round++;return response;
  };
 }

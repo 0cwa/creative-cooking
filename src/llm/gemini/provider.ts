@@ -1,4 +1,5 @@
 import { dispatchProviderRequest } from '@/llm/request-boundary.mjs';
+import { geminiEndpoint } from '@/llm/endpoints';
 import { CHEF_TOOLS } from '@/chef/tools';
 import { LlmRequestError, normalizeLlmError } from '@/llm/errors';
 import { SseDataParser } from '@/llm/openrouter/streaming';
@@ -90,7 +91,7 @@ async function generateOnce(
     onStreamActivity?: () => void;
   }
 ): Promise<GeminiContent> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+  const endpoint = geminiEndpoint(model);
   let response: Response;
   try {
     const body=JSON.stringify({systemInstruction:{parts:[{text:systemPrompt}]},contents,...(toolsEnabled?{tools:geminiTools()}: {})});

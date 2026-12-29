@@ -1,4 +1,5 @@
 import { dispatchProviderRequest } from '@/llm/request-boundary.mjs';
+import { ANTHROPIC_ENDPOINT } from '@/llm/endpoints';
 import { CHEF_TOOLS } from '@/chef/tools';
 import { LlmRequestError, normalizeLlmError } from '@/llm/errors';
 import { SseDataParser } from '@/llm/openrouter/streaming';
@@ -83,7 +84,7 @@ async function messageOnce(
   let response: Response;
   try {
     const body=JSON.stringify({model,max_tokens:4096,system:systemPrompt,messages,...(toolsEnabled?{tools:anthropicTools()}:{}),stream:true});
-    response = await dispatchProviderRequest({endpoint:'https://api.anthropic.com/v1/messages',model,body,headers:{'x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true','Content-Type':'application/json'},signal:options.signal,dispatch:options.reviewRequest});
+    response = await dispatchProviderRequest({endpoint:ANTHROPIC_ENDPOINT,model,body,headers:{'x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true','Content-Type':'application/json'},signal:options.signal,dispatch:options.reviewRequest});
   } catch (error) {
     throw normalizeLlmError(error);
   }

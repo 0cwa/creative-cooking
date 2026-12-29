@@ -110,6 +110,7 @@ type AppStateApi = PersistedState & {
   localPersistenceStatus: import('@/loro/app/content-runtime-types').LocalPersistenceStatus;
   canEditSharedContent: boolean;
   canLinkRecipeShopping: boolean;
+  canApplyProposals: boolean;
   readRecipeHistory?: import('@/loro/app/content-runtime-types').ContentRuntimeSnapshot['readRecipeHistory'];
   restoreRecipeEdit?(recipeId: string, entry: import('@/loro/app/content-runtime-types').RecipeHistoryEntry): Promise<{refreshed: boolean}>;
   retryStorage(): Promise<boolean>;
@@ -651,6 +652,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       localPersistenceStatus: content.localPersistenceStatus,
       canEditSharedContent: content.canEditShared&&!mutationsPaused&&!sharedCookingRefreshPending,
       canLinkRecipeShopping: content.canEditShared&&!mutationsPaused&&!sharedCookingRefreshPending&&content.canLinkRecipeShopping!==false,
+      canApplyProposals: content.canApplyProposals!==false&&content.canEditShared&&!mutationsPaused&&!sharedCookingRefreshPending,
       readRecipeHistory: content.readRecipeHistory && readRecipeHistory,
       restoreRecipeEdit: content.restoreRecipeEdit && restoreRecipeEdit,
       retryStorage,
