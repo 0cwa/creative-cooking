@@ -4,6 +4,7 @@ import {domain} from '../authority/validator.mjs';
 import {requirePublicRecipeHistory} from '../projection/current-document-set.mjs';
 import {verifyPublicParent} from '../pairing/household-recipient-proof.mjs';
 import {observeSelectedSourceSet} from '../projection/selected-sources.mjs';
+import {openSelectedRecipeCatalog} from './selected-recipe-catalog.mjs';
 const enc=new TextEncoder(),hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 /** Public authority proof only. A recipient must verify the root and selected
@@ -12,22 +13,26 @@ export async function exportHouseholdParent({storage,scope,pin,provider,runtime}
  const sc=structuredClone(scope);
  if(runtime?.authority?.draftRotation){
   if(runtime.storage!==storage||runtime.authority.rootPin!==pin)throw Error('INVALID_AUTHORITY');
-  const authorized=await runtime.authorize();
+  const {binding,expectedAuthority,parent,entries,catalogRevision}=await openSelectedRecipeCatalog(runtime);
   const {record,state}=await verifyPublicParent(storage,sc,pin,provider,{publicRotation:true});
-  if(authorized.record.acceptedParent!==record.acceptedParent||authorized.record.authorizationSnapshot!==record.authorizationSnapshot)throw Error('STALE_AUTHORITY');
+  if(expectedAuthority.record.acceptedParent!==record.acceptedParent||expectedAuthority.record.authorizationSnapshot!==record.authorizationSnapshot)throw Error('STALE_AUTHORITY');
   const bundle={version:1,scope:sc,rootPin:pin,selectedHead:record.acceptedParent,state};
   await verifyHouseholdParentRecord({provider,bundle,confirmedRootPin:pin,confirmedSelectedHead:record.acceptedParent,explicit:true});
   const auth=await runtime.authorization();
-  const live=new Set();
+  const live=new Set(),members=[];
   for(const member of (auth.members??[]).filter(m=>m.recipeId!==null)){
    const childRuntime=await runtime.forRecipe(member.recipeId);
-   const {doc}=await childRuntime.document();
+   const {doc,revision,storedBytes}=await childRuntime.document();
+   members.push({recipeId:member.recipeId,documentId:member.documentId,revision,bytes:storedBytes});
    const recipe=doc.getMap(`recipe:${encodeURIComponent(member.recipeId)}`);
    if(recipe.get('removed')!==true&&!recipe.get('removedAt'))live.add(member.recipeId);
   }
-  const after=await runtime.authorize();
-  if(after.record.acceptedParent!==record.acceptedParent||after.record.authorizationSnapshot!==record.authorizationSnapshot)throw Error('STALE_AUTHORITY');
   requirePublicRecipeHistory(state,live);
+  const checked=await storage.checkSelectedHouseholdSources({
+   binding,expectedAuthority,catalogRevision,entries,members,
+   root:parent.storedBytes===null?null:{documentId:binding.sourceDocumentId,revision:parent.revision,bytes:parent.storedBytes},
+  });
+  if(!checked.ok)throw Error(checked.error.code);
   return bundle;
  }
  const authority=await readAuthority(storage,sc,pin,provider);
