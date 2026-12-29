@@ -22,7 +22,8 @@
     "test:loro-contracts": "node --experimental-strip-types --test src/loro/contracts/*.test.mjs",
     "prepare:native": "node src/loro/native/prepare-native.mjs",
     "preandroid": "npm run prepare:native",
-    "preios": "npm run prepare:native"
+    "preios": "npm run prepare:native",
+    "benchmark:local-llm": "node scripts/serve-local-llm-benchmark.mjs"
   },
   "dependencies": {
     "@mlc-ai/web-llm": "0.2.82",
