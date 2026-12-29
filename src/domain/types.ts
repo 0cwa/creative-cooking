@@ -48,11 +48,37 @@ export type InventoryArea = 'pantry' | 'garage';
 
 export type InventoryDestination = { itemId: string; area: InventoryArea };
 
+export type InventoryTransferStatus = 'applied' | 'insufficient-stock';
+
+export type InventoryTransfer = {
+  id: string;
+  itemId: string;
+  fromArea: InventoryArea;
+  toArea: InventoryArea;
+  quantity: number;
+  at: string;
+  status: InventoryTransferStatus;
+  available?: number;
+};
+
+export type InventoryReconciliation = {
+  transferId: string;
+  itemId: string;
+  fromArea: InventoryArea;
+  toArea: InventoryArea;
+  requested: number;
+  available: number;
+  reason: 'insufficient-stock';
+  at: string;
+};
+
 export type InventoryItem = {
   id: string;
   name: string;
   counts: Partial<Record<InventoryArea, number>>;
   mergedIds?: string[];
+  transfers?: InventoryTransfer[];
+  reconciliations?: InventoryReconciliation[];
 };
 
 export type InventoryAcquisition = InventoryDestination & {

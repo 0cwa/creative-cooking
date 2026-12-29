@@ -79,7 +79,12 @@ test('area observations, recurring needs and acquisitions remain distinct on reo
  assert.throws(()=>checkPreconditions(doc,counts[1]),/MISSING_DEPENDENCY/);
  assert.throws(()=>validate({...counts[1],data:{...counts[1].data,area:'shed'}}),/MALFORMED/);
  commit(counts);
- for(const version of [1,4])assert.throws(()=>seed(version),/UNSUPPORTED_SEED_SOURCE/);
+ assert.throws(()=>seed(1),/UNSUPPORTED_SEED_SOURCE/);
+ const inventorySeed=seed(4);
+ verifyCurrentSeed({LoroDoc,snapshot:inventorySeed.snapshot,seed:inventorySeed,schemaVersion:4,requireComplete:true});
+ const seededCountsDoc=new LoroDoc();
+ seededCountsDoc.import(inventorySeed.snapshot);
+ assert.deepEqual(projectLocalCooking(seededCountsDoc).inventory,inventory);
 
  const destination={itemId:'stock',area:'garage'};
  let shopping=emptyShoppingState();
@@ -307,4 +312,86 @@ test('pilot-off purchase option buys ordinary checked groceries without touching
  assert.deepEqual(result.shopping.purchases[0].itemIds,['pantry-item']);
  assert.equal(result.shopping.items.find(item=>item.id==='inv-need')?.purchasedCycleId,undefined);
  assert.equal(result.shopping.items.find(item=>item.id==='inv-need')?.checked,true);
+});
+
+test('concurrent offline area transfers converge deterministically with conservation, reconciliation, replay dedup, and v4 seed projection', async () => {
+ const {planInventoryAction}=await import('../app/inventory-actions.mjs');
+ const {projectLocalCooking}=await import('./app-projection.mjs');
+ const commit=(doc,commands,options={})=>{for(const command of commands){checkPreconditions(doc,command,options);apply(doc,command);}};
+
+ const peerA=new LoroDoc();peerA.setPeerId('101');
+ commit(peerA,planInventoryAction({doc:peerA,before:[],after:[{id:'stock-bat',name:'Batteries',counts:{garage:10,pantry:0}}],actionId:'init',author:'PRIVATE_AUTHOR_CANARY',at:'2026-01-01T10:00:00.000Z'}));
+ // Record a separate purchase acquisition so we verify acquisition history remains distinct from transfers.
+ let shop=createShoppingList(emptyShoppingState(),{id:'list-1',cycleId:'c1',name:'Hardware',at:'2026-01-01T10:01:00.000Z'});
+ shop=appendShoppingItems(shop,'list-1',[{id:'need-1',name:'Batteries',displayQuantity:'2',inventory:{itemId:'stock-bat',area:'garage'},at:'2026-01-01T10:01:00.000Z'}]);
+ commit(peerA,planShoppingAction({doc:peerA,before:emptyShoppingState(),after:shop,pantryBefore:[],pantryAfter:[],actionId:'shop-init',author:'a',at:'2026-01-01T10:01:00.000Z'}));
+ const checkedShop=setShoppingItemChecked(shop,'need-1','c1',true,'2026-01-01T10:02:00.000Z');
+ commit(peerA,planShoppingAction({doc:peerA,before:shop,after:checkedShop,pantryBefore:[],pantryAfter:[],actionId:'shop-chk',author:'a',at:'2026-01-01T10:02:00.000Z'}));
+ const bought=applyShoppingPurchase(checkedShop,[],{id:'buy-1',listId:'list-1',purchaseCycleId:'c1',purchasedAt:'2026-01-01T10:03:00.000Z',inventoryQuantities:{'need-1':4}});
+ commit(peerA,planShoppingAction({doc:peerA,before:checkedShop,after:bought.shopping,pantryBefore:[],pantryAfter:[],actionId:'shop-buy',author:'a',at:'2026-01-01T10:03:00.000Z'}));
+
+ const peerB=new LoroDoc();peerB.setPeerId('102');
+ peerB.import(peerA.export({mode:'snapshot'}));
+
+ // Peer A offline moves 7 Garage -> Pantry; Peer B offline moves 6 Garage -> Pantry.
+ const beforeA=projectLocalCooking(peerA).inventory;
+ const txACmds=planInventoryAction({doc:peerA,before:beforeA,after:[{...beforeA[0],counts:{garage:3,pantry:7},transfers:[{id:'tx-a',itemId:'stock-bat',fromArea:'garage',toArea:'pantry',quantity:7,at:'2026-01-01T11:00:00.000Z',status:'applied'}]}],actionId:'move-a',author:'a',at:'2026-01-01T11:00:00.000Z'});
+ commit(peerA,txACmds);
+
+ const beforeB=projectLocalCooking(peerB).inventory;
+ const txBCmds=planInventoryAction({doc:peerB,before:beforeB,after:[{...beforeB[0],counts:{garage:4,pantry:6},transfers:[{id:'tx-b',itemId:'stock-bat',fromArea:'garage',toArea:'pantry',quantity:6,at:'2026-01-01T11:05:00.000Z',status:'applied'}]}],actionId:'move-b',author:'b',at:'2026-01-01T11:05:00.000Z'});
+ commit(peerB,txBCmds);
+
+ // Check BOTH delivery orders (A-then-B and B-then-A) plus replay deduplication!
+ const orderAB=new LoroDoc();orderAB.setPeerId('103');
+ orderAB.import(peerA.export({mode:'snapshot'}));
+ orderAB.import(peerB.export({mode:'snapshot'}));
+ orderAB.import(peerA.export({mode:'snapshot'})); // duplicate replay
+
+ const orderBA=new LoroDoc();orderBA.setPeerId('104');
+ orderBA.import(peerB.export({mode:'snapshot'}));
+ orderBA.import(peerA.export({mode:'snapshot'}));
+ orderBA.import(peerB.export({mode:'snapshot'})); // duplicate replay
+
+ const projAB=projectLocalCooking(orderAB),projBA=projectLocalCooking(orderBA);
+ assert.deepEqual(projAB,projBA);
+ assert.deepEqual(projAB.inventory[0].counts,{garage:3,pantry:7});
+ assert.equal(projAB.inventory[0].counts.garage+projAB.inventory[0].counts.pantry,10);
+ assert.deepEqual(projAB.inventory[0].reconciliations,[{
+  transferId:'tx-b',itemId:'stock-bat',fromArea:'garage',toArea:'pantry',
+  requested:6,available:3,reason:'insufficient-stock',at:'2026-01-01T11:05:00.000Z'
+ }]);
+ assert.deepEqual(projAB.shopping.purchases[0].acquisitions,[{shoppingItemId:'need-1',itemId:'stock-bat',area:'garage',quantity:4}]);
+
+ // Schema v4 current-only seed preserves 3/7, reconciliation, recurring need, and acquisition without author canary leakage.
+ const conflictSeed=projectCurrentSeed({LoroDoc,source:orderAB.export({mode:'snapshot'}),seedId:'s-conflict',peerId:'105',includeLocalMapping:true,schemaVersion:4});
+ verifyCurrentSeed({LoroDoc,snapshot:conflictSeed.snapshot,seed:conflictSeed,schemaVersion:4,requireComplete:true});
+ const seededConflictDoc=new LoroDoc();
+ seededConflictDoc.import(conflictSeed.snapshot);
+ assert.equal(JSON.stringify(seededConflictDoc.exportJsonUpdates(undefined,undefined,false)).includes('PRIVATE_AUTHOR_CANARY'),false);
+ const seededProj=projectLocalCooking(seededConflictDoc);
+ assert.deepEqual(seededProj.inventory[0].counts,{garage:3,pantry:7});
+ assert.equal(seededProj.inventory[0].reconciliations.length,1);
+ assert.equal(seededProj.inventory[0].reconciliations[0].requested,6);
+ assert.equal(seededProj.inventory[0].reconciliations[0].available,3);
+ assert.deepEqual(seededProj.shopping.items[0].inventory,{itemId:'stock-bat',area:'garage'});
+ assert.deepEqual(seededProj.shopping.purchases[0].acquisitions,[{shoppingItemId:'need-1',itemId:'stock-bat',area:'garage',quantity:4}]);
+
+ // Physical recount on Garage (even confirming 3) clears the reconciliation while keeping Pantry = 7.
+ const recountGarage=planInventoryAction({doc:orderAB,before:projAB.inventory,after:[{...projAB.inventory[0],counts:{garage:3,pantry:7},reconciliations:undefined}],actionId:'recount-g',author:'a',at:'2026-01-01T12:00:00.000Z'});
+ assert.equal(recountGarage.length,1);
+ assert.equal(recountGarage[0].kind,'inventory-count');
+ commit(orderAB,recountGarage);
+ const afterGarageRecount=projectLocalCooking(orderAB);
+ assert.deepEqual(afterGarageRecount.inventory[0].counts,{garage:3,pantry:7});
+ assert.equal(afterGarageRecount.inventory[0].reconciliations,undefined);
+
+ // Recounting Pantry too supersedes all historical transfers so a subsequent v4 seed prunes inventory-transfers cleanly.
+ const recountPantry=planInventoryAction({doc:orderAB,before:afterGarageRecount.inventory,after:[{...afterGarageRecount.inventory[0],counts:{garage:3,pantry:8}}],actionId:'recount-p',author:'a',at:'2026-01-01T12:05:00.000Z'});
+ commit(orderAB,recountPantry);
+ const settledSeed=projectCurrentSeed({LoroDoc,source:orderAB.export({mode:'snapshot'}),seedId:'s-settled',peerId:'106',includeLocalMapping:true,schemaVersion:4});
+ verifyCurrentSeed({LoroDoc,snapshot:settledSeed.snapshot,seed:settledSeed,schemaVersion:4,requireComplete:true});
+ const settledDoc=new LoroDoc();settledDoc.import(settledSeed.snapshot);
+ assert.equal(Object.keys(settledDoc.toJSON()['inventory-transfers']??{}).length,0);
+ assert.deepEqual(projectLocalCooking(settledDoc).inventory[0].counts,{garage:3,pantry:8});
 });

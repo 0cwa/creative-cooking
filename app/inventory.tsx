@@ -11,10 +11,11 @@ import { useAppTheme } from '@/theme/theme';
 
 type Editor =
   | { kind: 'new' }
-  | { kind: 'count' | 'need'; item: InventoryItem }
+  | { kind: 'count' | 'need' | 'transfer'; item: InventoryItem }
   | { kind: 'merge'; source: InventoryItem; target: InventoryItem };
 
 const areaName = { pantry: 'Pantry', garage: 'Garage' };
+const otherArea = (area: InventoryArea): InventoryArea => area === 'pantry' ? 'garage' : 'pantry';
 
 function formatCount(value: number | undefined): string {
   return value === undefined ? 'Uncounted' : String(value);
@@ -122,8 +123,18 @@ export default function InventoryScreen() {
       return;
     }
     const count = parseInventoryQuantity(quantity);
-    if (count === null || (editor.kind === 'need' && count === 0)) {
-      setError(editor.kind === 'need' ? 'Enter a positive whole number.' : 'Enter a whole number, including zero.');
+    if (count === null || ((editor.kind === 'need' || editor.kind === 'transfer') && count === 0)) {
+      setError(editor.kind === 'need' || editor.kind === 'transfer' ? 'Enter a positive whole number.' : 'Enter a whole number, including zero.');
+      return;
+    }
+    if (editor.kind === 'transfer') {
+      const available = editor.item.counts[area];
+      if (available === undefined || count > available) {
+        setError(`Not enough counted stock in ${areaName[area]} (${available ?? 0} available).`);
+        return;
+      }
+      app.transferInventoryStock(editor.item.id, area, otherArea(area), count);
+      open(null);
       return;
     }
     if (editor.kind === 'new') {
@@ -189,6 +200,7 @@ export default function InventoryScreen() {
                 <Text accessibilityRole="header" style={styles.heading}>
                   {editor.kind === 'new' ? `Add item to ${areaName[area]}`
                     : editor.kind === 'count' ? `Count ${editor.item.name}`
+                    : editor.kind === 'transfer' ? `Move ${editor.item.name} to ${areaName[otherArea(area)]}`
                     : editor.kind === 'merge' ? `Combine duplicate ${editor.target.name}`
                     : `Add recurring need for ${editor.item.name}`}
                 </Text>
@@ -218,7 +230,13 @@ export default function InventoryScreen() {
                   <>
                     {editor.kind === 'new' && <TextInput accessibilityLabel="Inventory item name" value={name}
                       onChangeText={setName} placeholder="Item name" placeholderTextColor={themeColor('#475569')} style={styles.input} />}
-                    <Text style={styles.muted}>{editor.kind === 'need' ? 'Quantity per shopping cycle' : 'Quantity on hand'}</Text>
+                    <Text style={styles.muted}>
+                      {editor.kind === 'need'
+                        ? 'Quantity per shopping cycle'
+                        : editor.kind === 'transfer'
+                          ? `Quantity to move from ${areaName[area]} (${editor.item.counts[area] ?? 0} available)`
+                          : 'Quantity on hand'}
+                    </Text>
                     <TextInput accessibilityLabel="Inventory quantity" value={quantity} onChangeText={setQuantity}
                       keyboardType="number-pad" onSubmitEditing={save} style={[styles.input, styles.quantity]} />
                   </>
@@ -228,7 +246,10 @@ export default function InventoryScreen() {
                   <Pressable accessibilityRole="button" disabled={!canEdit} onPress={save}
                     style={[styles.button, styles.primary, !canEdit && styles.disabled]}>
                     <Text style={styles.primaryText}>
-                      {editor.kind === 'need' ? 'Add to shopping' : editor.kind === 'merge' ? 'Combine items' : 'Save count'}
+                      {editor.kind === 'need' ? 'Add to shopping'
+                        : editor.kind === 'transfer' ? `Move to ${areaName[otherArea(area)]}`
+                        : editor.kind === 'merge' ? 'Combine items'
+                        : 'Save count'}
                     </Text>
                   </Pressable>
                   <Pressable accessibilityRole="button" onPress={() => open(null)} style={styles.button}>
@@ -251,11 +272,22 @@ export default function InventoryScreen() {
                       Duplicate record {duplicateIndex + 1} of {group.length} · Pantry: {formatCount(item.counts.pantry)} · Garage: {formatCount(item.counts.garage)}
                     </Text>
                   )}
+                  {(item.reconciliations ?? []).filter(entry => entry.fromArea === area).map(entry => (
+                    <Text key={entry.transferId} testID="inventory-reconciliation" accessibilityRole="alert" style={styles.error}>
+                      Transfer of {entry.requested} from {areaName[entry.fromArea]} to {areaName[entry.toArea]} could not be applied (only {entry.available} available). Record a fresh count to reconcile.
+                    </Text>
+                  ))}
                   <View style={styles.actions}>
                     <Pressable accessibilityRole="button" accessibilityLabel={`Record count for ${item.name}`}
                       disabled={!canEdit} onPress={() => open({ kind: 'count', item })} style={[styles.button, !canEdit && styles.disabled]}>
                       <Text style={styles.buttonText}>Record count</Text>
                     </Pressable>
+                    {(item.counts[area] ?? 0) > 0 && (
+                      <Pressable accessibilityRole="button" accessibilityLabel={`Move ${item.name} to ${areaName[otherArea(area)]}`}
+                        disabled={!canEdit} onPress={() => open({ kind: 'transfer', item })} style={[styles.button, !canEdit && styles.disabled]}>
+                        <Text style={styles.buttonText}>Move to {areaName[otherArea(area)]}</Text>
+                      </Pressable>
+                    )}
                     {needListId
                       ? <Pressable accessibilityRole="button"
                           onPress={() => router.push({ pathname: '/shopping', params: { listId: needListId } })} style={styles.button}>

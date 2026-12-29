@@ -135,6 +135,7 @@ type AppStateApi = PersistedState & {
   recordInventoryCount(itemId: string | null, name: string, area: InventoryArea, quantity: number): void;
   addInventoryNeed(itemId: string, area: InventoryArea, quantity: number): void;
   mergeInventoryItems(fromItemId: string, intoItemId: string, counts?: Partial<Record<InventoryArea, number>>): void;
+  transferInventoryStock(itemId: string, fromArea: InventoryArea, toArea: InventoryArea, quantity: number): void;
   createShoppingList(input: NewShoppingList): void;
   addShoppingItems(listId: string, inputs: NewShoppingItem[]): void | Promise<void>;
   updateShoppingItem(id: string, patch: { name: string; displayQuantity?: string; displayUnit?: string }): void;
@@ -417,8 +418,50 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       return {
         ...current,
         inventory: itemId
-          ? inventory.map(item => item.id === id ? { ...item, counts: { ...item.counts, [area]: quantity } } : item)
+          ? inventory.map(item => {
+              if (item.id !== id) return item;
+              const remainingReconciliations = item.reconciliations?.filter(entry => entry.fromArea !== area);
+              return {
+                ...item,
+                counts: { ...item.counts, [area]: quantity },
+                ...(remainingReconciliations?.length ? { reconciliations: remainingReconciliations } : { reconciliations: undefined })
+              };
+            })
           : [...inventory, { id, name, counts: { [area]: quantity } }]
+      };
+    });
+  }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
+
+  const transferInventoryStock = useCallback((itemId: string, fromArea: InventoryArea, toArea: InventoryArea, quantity: number) => {
+    if (!inventoryPilotEnabled || !ensureSharedEditAllowed()) return;
+    if (fromArea === toArea || !Number.isSafeInteger(quantity) || quantity < 1) return;
+    const transferId = `inventory-transfer-${randomUUID()}`;
+    const at = new Date().toISOString();
+    updateAppState((current) => {
+      const inventory = current.inventory ?? [];
+      const target = inventory.find(item => item.id === itemId);
+      const available = target?.counts[fromArea];
+      if (!target || available === undefined || available < quantity) return current;
+      const transfer = {
+        id: transferId,
+        itemId,
+        fromArea,
+        toArea,
+        quantity,
+        at,
+        status: 'applied' as const
+      };
+      return {
+        ...current,
+        inventory: inventory.map(item => item.id === itemId ? {
+          ...item,
+          counts: {
+            ...item.counts,
+            [fromArea]: available - quantity,
+            [toArea]: (item.counts[toArea] ?? 0) + quantity
+          },
+          transfers: [...(item.transfers ?? []), transfer]
+        } : item)
       };
     });
   }, [ensureSharedEditAllowed, inventoryPilotEnabled, updateAppState]);
@@ -775,6 +818,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       recordInventoryCount,
       addInventoryNeed,
       mergeInventoryItems,
+      transferInventoryStock,
       createShoppingList,
       addShoppingItems,
       updateShoppingItem,
@@ -824,6 +868,7 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
       recordInventoryCount,
       addInventoryNeed,
       mergeInventoryItems,
+      transferInventoryStock,
       createShoppingList,
       addShoppingItems,
       updateShoppingItem,

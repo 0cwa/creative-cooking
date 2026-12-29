@@ -1,5 +1,5 @@
 import {isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,resolveCanonicalInventoryId} from './inventory.mjs';
+import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryObservations,inventoryTransfers,resolveCanonicalInventoryId} from './inventory.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {normalizedFrontiers} from '../authority/policy-baseline.mjs';
 import {isRecipeDocumentId} from './recipe-document.mjs';
@@ -109,6 +109,11 @@ export function validate(c) {
       if(!exact(d,['fromItemId','intoItemId','author','at'])||!str(d.fromItemId)||!str(d.intoItemId)||
          d.fromItemId===d.intoItemId||!str(d.author)||!isoInstant(d.at))fail();
       break;
+    case 'inventory-transfer':
+      if(!exact(d,['itemId','fromArea','toArea','quantity','author','at'])||!str(d.itemId)||
+         !isInventoryArea(d.fromArea)||!isInventoryArea(d.toArea)||d.fromArea===d.toArea||
+         !Number.isSafeInteger(d.quantity)||d.quantity<1||!str(d.author)||!isoInstant(d.at))fail();
+      break;
     case 'pantry-create':
       if (!exact(d,['itemId','name','preference','at','author']) || !str(d.itemId) || !str(d.name) || !Number.isInteger(d.preference) || d.preference<1 || d.preference>5 || !date(d.at) || !str(d.author)) fail();
       break;
@@ -179,9 +184,14 @@ function domainOperations(input) {
     case 'inventory-item-create':
       return [{container:inventoryItems,key:d.itemId,value:{name:d.name,effectId:c.effectId}}];
     case 'inventory-count':
-      return [{container:inventoryCounts,key:inventoryCountKey(d.itemId,d.area),value:{quantity:d.quantity,effectId:c.effectId}}];
+      return [
+        {container:inventoryCounts,key:inventoryCountKey(d.itemId,d.area),value:{quantity:d.quantity,effectId:c.effectId}},
+        {container:inventoryObservations,key:c.effectId,value:{itemId:d.itemId,area:d.area,quantity:d.quantity,at:d.at,effectId:c.effectId}}
+      ];
     case 'inventory-item-merge':
       return [{container:inventoryMerges,key:d.fromItemId,value:{intoItemId:d.intoItemId,effectId:c.effectId}}];
+    case 'inventory-transfer':
+      return [{container:inventoryTransfers,key:c.effectId,value:{itemId:d.itemId,fromArea:d.fromArea,toArea:d.toArea,quantity:d.quantity,at:d.at,effectId:c.effectId}}];
     case 'pantry-create': return [{container:'pantry-index',key:d.itemId,value:c.effectId},...Object.entries({name:d.name,preference:d.preference,createdAt:d.at,updatedAt:d.at}).map(([key,value])=>({container:mapName('pantry',d.itemId),key,value}))];
     case 'pantry-field': return [{container:mapName('pantry',d.itemId),key:d.field,value:d.value},{container:fieldHead('pantry',d.itemId,d.field),key:'effect',value:c.effectId}];
     case 'chef-proposal-create': return [{container:proposalMapName(d.conversationId,d.proposalId),key:'proposal',value:{toolName:d.toolName,arguments:d.arguments,status:'pending',createdAt:d.createdAt,effectId:c.effectId}}];
@@ -264,6 +274,13 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
       if(resolveCanonicalInventoryId(merges,items,d.fromItemId)!==d.fromItemId||
          resolveCanonicalInventoryId(merges,items,d.intoItemId)!==d.intoItemId)throw Error('CONFLICT');
     }
+  }
+  if(c.kind==='inventory-transfer'){
+    const items=doc.getMap(inventoryItems).toJSON(),allMerges=doc.getMap(inventoryMerges).toJSON();
+    const merges=isCausalEffect?Object.fromEntries(Object.entries(allMerges).filter(([,v])=>isCausalEffect(v?.effectId))):allMerges;
+    const item=items[d.itemId];
+    if(!item||!c.dependencyEffectIds.includes(item.effectId))throw Error('MISSING_DEPENDENCY');
+    if(!replaying&&resolveCanonicalInventoryId(merges,items,d.itemId)!==d.itemId)throw Error('CONFLICT');
   }
   if(c.kind==='inventory-count'||c.kind==='shopping-item-create'&&d.inventory){
     const item=doc.getMap(inventoryItems).get(d.inventory?.itemId??d.itemId);

@@ -1,15 +1,24 @@
-import {inventoryAreas} from '../../domain/inventory.mjs';
+import {inventoryAreas,isInventoryArea} from '../../domain/inventory.mjs';
 
 export const inventoryItems = 'inventory-items';
 export const inventoryCounts = 'inventory-counts';
+export const inventoryObservations = 'inventory-observations';
 export const inventoryMerges = 'inventory-merges';
+export const inventoryTransfers = 'inventory-transfers';
 
 export function inventoryCountKey(itemId, area) {
   return JSON.stringify([itemId, area]);
 }
 
-function compareCodeUnits(a, b) {
+export function compareCodeUnits(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+export function parseInstant(rawAt) {
+  const parsed = typeof rawAt === 'string' && ISO_INSTANT.test(rawAt) ? Date.parse(rawAt) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
 export function resolveCanonicalInventoryId(merges, items, id) {
@@ -28,12 +37,10 @@ export function resolveCanonicalInventoryId(merges, items, id) {
   return id;
 }
 
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-
-function countOrder(effects, entry, itemId) {
-  const rawAt = effects?.[entry?.effectId]?.command?.data?.at;
-  const parsed = typeof rawAt === 'string' && ISO_INSTANT.test(rawAt) ? Date.parse(rawAt) : Number.NaN;
-  const epoch = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+function countOrder(effects, observations, entry, itemId) {
+  const obsAt = observations?.[entry?.effectId]?.at;
+  const rawAt = typeof obsAt === 'string' ? obsAt : effects?.[entry?.effectId]?.command?.data?.at;
+  const epoch = parseInstant(rawAt);
   const effectId = typeof entry?.effectId === 'string' ? entry.effectId : '';
   return [epoch, effectId, itemId];
 }
@@ -45,10 +52,41 @@ function compareOrder(a, b) {
   return compareCodeUnits(a[2], b[2]);
 }
 
+function compareEvents(a, b) {
+  if (a.epoch !== b.epoch) return a.epoch < b.epoch ? -1 : 1;
+  if (a.kindOrder !== b.kindOrder) return a.kindOrder - b.kindOrder;
+  const effectCmp = compareCodeUnits(a.effectId, b.effectId);
+  if (effectCmp !== 0) return effectCmp;
+  return compareCodeUnits(a.itemId, b.itemId);
+}
+
+/** Return the winning static count record for a canonical item and area (no transfers). */
+export function selectWinningCount(state, canonicalId, mergedIds, area) {
+  const counts = state[inventoryCounts] ?? {};
+  const observations = state[inventoryObservations] ?? {};
+  const effects = state['domain-effects'] ?? {};
+  const direct = counts[inventoryCountKey(canonicalId, area)];
+  if (direct) return {itemId: canonicalId, entry: direct};
+  let best = null;
+  let bestOrder = null;
+  for (const aliasId of mergedIds) {
+    const entry = counts[inventoryCountKey(aliasId, area)];
+    if (!entry) continue;
+    const order = countOrder(effects, observations, entry, aliasId);
+    if (!bestOrder || compareOrder(order, bestOrder) > 0) {
+      best = {itemId: aliasId, entry};
+      bestOrder = order;
+    }
+  }
+  return best;
+}
+
 export function projectInventory(state) {
   const items = state[inventoryItems] ?? {};
   const counts = state[inventoryCounts] ?? {};
+  const observations = state[inventoryObservations] ?? {};
   const merges = state[inventoryMerges] ?? {};
+  const transfersMap = state[inventoryTransfers] ?? {};
   const effects = state['domain-effects'] ?? {};
   const absorbed = new Map();
   const canonical = new Map();
@@ -66,26 +104,127 @@ export function projectInventory(state) {
     .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(([id, item]) => {
       const mergedIds = absorbed.get(id)?.sort(compareCodeUnits) ?? [];
+      const groupSet = new Set([id, ...mergedIds]);
+      const groupTransfers = Object.values(transfersMap)
+        .filter(entry => entry && groupSet.has(entry.itemId) && isInventoryArea(entry.fromArea)
+          && isInventoryArea(entry.toArea) && entry.fromArea !== entry.toArea
+          && Number.isSafeInteger(entry.quantity) && entry.quantity > 0);
+      if (!groupTransfers.length) {
+        return {
+          id,
+          name: item.name,
+          counts: Object.fromEntries(inventoryAreas.flatMap(area => {
+            const win = selectWinningCount(state, id, mergedIds, area);
+            return win ? [[area, win.entry.quantity]] : [];
+          })),
+          ...(mergedIds.length ? {mergedIds} : {})
+        };
+      }
+
+      const events = [];
+      const seenCountEffects = new Set();
+      for (const entry of Object.values(observations)) {
+        if (!entry || !groupSet.has(entry.itemId) || !isInventoryArea(entry.area)
+          || !Number.isSafeInteger(entry.quantity) || entry.quantity < 0) continue;
+        seenCountEffects.add(entry.effectId);
+        events.push({
+          kind: 'count',
+          kindOrder: 0,
+          itemId: entry.itemId,
+          area: entry.area,
+          quantity: entry.quantity,
+          epoch: parseInstant(entry.at),
+          effectId: String(entry.effectId ?? '')
+        });
+      }
+      // Include legacy/seeded inventory-counts entries that lack an observation record.
+      for (const memberId of [id, ...mergedIds]) {
+        for (const area of inventoryAreas) {
+          const entry = counts[inventoryCountKey(memberId, area)];
+          if (!entry || seenCountEffects.has(entry.effectId)) continue;
+          const rawAt = effects?.[entry.effectId]?.command?.data?.at;
+          events.push({
+            kind: 'count',
+            kindOrder: 0,
+            itemId: memberId,
+            area,
+            quantity: entry.quantity,
+            epoch: parseInstant(rawAt),
+            effectId: String(entry.effectId ?? '')
+          });
+        }
+      }
+      for (const entry of groupTransfers) {
+        events.push({
+          kind: 'transfer',
+          kindOrder: 1,
+          itemId: entry.itemId,
+          fromArea: entry.fromArea,
+          toArea: entry.toArea,
+          quantity: entry.quantity,
+          at: entry.at,
+          epoch: parseInstant(entry.at),
+          effectId: String(entry.effectId ?? '')
+        });
+      }
+      events.sort(compareEvents);
+
+      const balances = {};
+      const transfers = [];
+      let openReconciliations = [];
+      for (const event of events) {
+        if (event.kind === 'count') {
+          balances[event.area] = event.quantity;
+          openReconciliations = openReconciliations.filter(r => r.fromArea !== event.area);
+          continue;
+        }
+        const available = balances[event.fromArea];
+        if (available !== undefined && available >= event.quantity) {
+          balances[event.fromArea] = available - event.quantity;
+          balances[event.toArea] = (balances[event.toArea] ?? 0) + event.quantity;
+          transfers.push({
+            id: event.effectId,
+            itemId: event.itemId,
+            fromArea: event.fromArea,
+            toArea: event.toArea,
+            quantity: event.quantity,
+            at: event.at,
+            status: /** @type {'applied'} */ ('applied')
+          });
+        } else {
+          const currentAvailable = available ?? 0;
+          transfers.push({
+            id: event.effectId,
+            itemId: event.itemId,
+            fromArea: event.fromArea,
+            toArea: event.toArea,
+            quantity: event.quantity,
+            at: event.at,
+            status: /** @type {'insufficient-stock'} */ ('insufficient-stock'),
+            available: currentAvailable
+          });
+          openReconciliations.push({
+            transferId: event.effectId,
+            itemId: event.itemId,
+            fromArea: event.fromArea,
+            toArea: event.toArea,
+            requested: event.quantity,
+            available: currentAvailable,
+            reason: /** @type {'insufficient-stock'} */ ('insufficient-stock'),
+            at: event.at
+          });
+        }
+      }
+      const projectedCounts = Object.fromEntries(inventoryAreas.flatMap(area => (
+        balances[area] !== undefined ? [[area, balances[area]]] : []
+      )));
       return {
         id,
         name: item.name,
-        counts: Object.fromEntries(inventoryAreas.flatMap(area => {
-          const direct = counts[inventoryCountKey(id, area)];
-          if (direct) return [[area, direct.quantity]];
-          let fallback = null;
-          let fallbackOrder = null;
-          for (const aliasId of mergedIds) {
-            const entry = counts[inventoryCountKey(aliasId, area)];
-            if (!entry) continue;
-            const order = countOrder(effects, entry, aliasId);
-            if (!fallbackOrder || compareOrder(order, fallbackOrder) > 0) {
-              fallback = entry;
-              fallbackOrder = order;
-            }
-          }
-          return fallback ? [[area, fallback.quantity]] : [];
-        })),
-        ...(mergedIds.length ? {mergedIds} : {})
+        counts: projectedCounts,
+        ...(mergedIds.length ? {mergedIds} : {}),
+        ...(transfers.length ? {transfers} : {}),
+        ...(openReconciliations.length ? {reconciliations: openReconciliations} : {})
       };
     });
 }
