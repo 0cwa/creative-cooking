@@ -3,6 +3,7 @@ import { Redirect, useRouter } from 'expo-router';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { Screen } from '@/components/Screen';
 import { inventoryAreas, parseInventoryQuantity } from '@/domain/inventory.mjs';
+import { INVENTORY_TRANSFER_RECOUNT_LIMIT, INVENTORY_TRANSFER_RECOUNT_WARNING } from '@/loro/domain/inventory.mjs';
 import { normalizeIngredientName } from '@/domain/pantry';
 import type { InventoryArea, InventoryItem } from '@/domain/types';
 import { useAppState } from '@/state/AppState';
@@ -128,6 +129,10 @@ export default function InventoryScreen() {
       return;
     }
     if (editor.kind === 'transfer') {
+      if ((editor.item.transfersSinceRecount ?? 0) >= INVENTORY_TRANSFER_RECOUNT_LIMIT) {
+        setError('Record fresh Pantry and Garage counts before moving more stock.');
+        return;
+      }
       const available = editor.item.counts[area];
       if (available === undefined || count > available) {
         setError(`Not enough counted stock in ${areaName[area]} (${available ?? 0} available).`);
@@ -283,6 +288,15 @@ export default function InventoryScreen() {
                       Transfer of {entry.requested} from {areaName[entry.fromArea]} to {areaName[entry.toArea]} could not be applied (only {entry.available} available). Record a fresh {areaName[entry.fromArea]} count to reconcile.
                     </Text>
                   ))}
+                  {(item.transfersSinceRecount ?? 0) >= INVENTORY_TRANSFER_RECOUNT_LIMIT ? (
+                    <Text testID="inventory-recount-required" style={styles.error}>
+                      Record fresh Pantry and Garage counts before moving more stock ({INVENTORY_TRANSFER_RECOUNT_LIMIT} moves since last full recount).
+                    </Text>
+                  ) : (item.transfersSinceRecount ?? 0) >= INVENTORY_TRANSFER_RECOUNT_WARNING ? (
+                    <Text testID="inventory-recount-warning" style={styles.muted}>
+                      {INVENTORY_TRANSFER_RECOUNT_LIMIT - (item.transfersSinceRecount ?? 0)} moves remaining before a fresh Pantry and Garage recount is needed.
+                    </Text>
+                  ) : null}
                   <View style={styles.actions}>
                     <Pressable accessibilityRole="button" accessibilityLabel={`Record count for ${item.name}`}
                       disabled={!canEdit} onPress={() => open({ kind: 'count', item })} style={[styles.button, !canEdit && styles.disabled]}>
@@ -290,7 +304,9 @@ export default function InventoryScreen() {
                     </Pressable>
                     {(item.counts[area] ?? 0) > 0 && (
                       <Pressable accessibilityRole="button" accessibilityLabel={`Move ${item.name} to ${areaName[otherArea(area)]}`}
-                        disabled={!canEdit} onPress={() => open({ kind: 'transfer', item })} style={[styles.button, !canEdit && styles.disabled]}>
+                        disabled={!canEdit || (item.transfersSinceRecount ?? 0) >= INVENTORY_TRANSFER_RECOUNT_LIMIT}
+                        onPress={() => open({ kind: 'transfer', item })}
+                        style={[styles.button, (!canEdit || (item.transfersSinceRecount ?? 0) >= INVENTORY_TRANSFER_RECOUNT_LIMIT) && styles.disabled]}>
                         <Text style={styles.buttonText}>Move to {areaName[otherArea(area)]}</Text>
                       </Pressable>
                     )}

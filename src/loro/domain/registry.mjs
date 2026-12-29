@@ -1,5 +1,5 @@
 import {isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryTransfers,isValidInventoryInstant,latestCausalInventoryEpoch,parseInstant,resolveCanonicalInventoryId} from './inventory.mjs';
+import {hasCausalInventoryTransfer,inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryTransfers,isValidInventoryInstant,latestCausalInventoryEpoch,parseInstant,resolveCanonicalInventoryId} from './inventory.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {normalizedFrontiers} from '../authority/policy-baseline.mjs';
 import {isRecipeDocumentId} from './recipe-document.mjs';
@@ -288,9 +288,11 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
     if(c.kind==='inventory-count'&&!replaying){
       const previous=doc.getMap(inventoryCounts).get(inventoryCountKey(d.itemId,d.area));
       if(previous&&!c.dependencyEffectIds.includes(previous.effectId))throw Error('MISSING_DEPENDENCY');
+      const state=doc.toJSON();
       const allMerges=doc.getMap(inventoryMerges).toJSON();
       const merges=isCausalEffect?Object.fromEntries(Object.entries(allMerges).filter(([,v])=>isCausalEffect(v?.effectId))):allMerges;
-      if(parseInstant(d.at)<=latestCausalInventoryEpoch(doc.toJSON(),d.itemId,merges,isCausalEffect))throw Error('MALFORMED_COMMAND');
+      if((!importing||hasCausalInventoryTransfer(state,d.itemId,merges,isCausalEffect))&&
+         parseInstant(d.at)<=latestCausalInventoryEpoch(state,d.itemId,merges,isCausalEffect))throw Error('MALFORMED_COMMAND');
     }
     if(d.inventory&&normalizeIngredientName(item.name)!==d.name)throw Error('MALFORMED_COMMAND');
   }

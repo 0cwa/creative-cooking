@@ -2,9 +2,9 @@ import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {inventoryAreas,isInventoryArea} from '../../domain/inventory.mjs';
 import {
   buildInventoryTimeline,collectInventoryObservations,directCausalFrontier,
-  inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryTransfers,
-  MAX_INVENTORY_EPOCH,MIN_INVENTORY_EPOCH,parseInstant,projectInventory,
-  resolveCanonicalInventoryId,sliceInventorySinceBarrier
+  INVENTORY_TRANSFER_RECOUNT_LIMIT,inventoryCountKey,inventoryCounts,inventoryItems,
+  inventoryMerges,inventoryTransfers,MAX_INVENTORY_EPOCH,MIN_INVENTORY_EPOCH,
+  parseInstant,projectInventory,resolveCanonicalInventoryId,sliceInventorySinceBarrier
 } from '../domain/inventory.mjs';
 import {validate} from '../domain/registry.mjs';
 
@@ -102,6 +102,10 @@ export function planInventoryAction({doc,before,after,actionId,author,at}) {
       if (!old || !existing) throw Error('UNSUPPORTED_EDIT');
       const timeline = buildInventoryTimeline(state, groupObs, groupTransfers);
       const window = sliceInventorySinceBarrier(timeline);
+      const transfersInWindow = window.filter(ev => ev.kind === 'transfer').length;
+      if (transfersInWindow + newTransfers.length > INVENTORY_TRANSFER_RECOUNT_LIMIT) {
+        throw Error('Record fresh Pantry and Garage counts before moving more stock.');
+      }
       const aliasMergeDeps = [];
       for (const ev of window) {
         if (ev.itemId !== item.id) {

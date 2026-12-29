@@ -79,6 +79,7 @@ export type InventoryItem = {
   estimatedAreas?: InventoryArea[];
   mergedIds?: string[];
   transfers?: InventoryTransfer[];
+  transfersSinceRecount?: number;
   reconciliations?: InventoryReconciliation[];
 };
 

@@ -469,7 +469,8 @@ function AppStateBody({children,state,setState,content,installedRecipeIds}:Props
               [toArea]: (item.counts[toArea] ?? 0) + quantity
             },
             ...(nextEstimated?.length ? { estimatedAreas: nextEstimated } : {}),
-            transfers: [...(item.transfers ?? []), transfer]
+            transfers: [...(item.transfers ?? []), transfer],
+            transfersSinceRecount: (item.transfersSinceRecount ?? 0) + 1
           };
         })
       };

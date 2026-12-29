@@ -17,6 +17,8 @@ export function compareCodeUnits(a, b) {
 export const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 export const MIN_INVENTORY_EPOCH = Date.UTC(2000, 0, 1);
 export const MAX_INVENTORY_EPOCH = Date.UTC(2100, 0, 1);
+export const INVENTORY_TRANSFER_RECOUNT_WARNING = 40;
+export const INVENTORY_TRANSFER_RECOUNT_LIMIT = 50;
 
 export function parseInstant(rawAt) {
   const parsed = typeof rawAt === 'string' && ISO_INSTANT.test(rawAt) ? Date.parse(rawAt) : Number.NaN;
@@ -54,21 +56,6 @@ export function resolveInventoryGroup(state, itemId, mergesOverride = null) {
   }
   groupIds.sort(compareCodeUnits);
   return {canonicalId: canonical, groupIds};
-}
-
-function countOrder(effects, observations, entry, itemId) {
-  const obsAt = observations?.[entry?.effectId]?.at;
-  const rawAt = typeof obsAt === 'string' ? obsAt : effects?.[entry?.effectId]?.command?.data?.at;
-  const epoch = parseInstant(rawAt);
-  const effectId = typeof entry?.effectId === 'string' ? entry.effectId : '';
-  return [epoch, effectId, itemId];
-}
-
-function compareOrder(a, b) {
-  if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
-  const effectCmp = compareCodeUnits(a[1], b[1]);
-  if (effectCmp !== 0) return effectCmp;
-  return compareCodeUnits(a[2], b[2]);
 }
 
 export function compareEvents(a, b) {
@@ -215,25 +202,21 @@ export function sliceInventorySinceBarrier(timeline) {
   return barrierIdx === -1 ? timeline : timeline.slice(barrierIdx);
 }
 
-/** Return the winning static count record for a canonical item and area (no transfers). */
+/** Return the winning count record for a canonical item and area using the
+ * exact causal/timestamp timeline so the first transfer never shifts stock. */
 export function selectWinningCount(state, canonicalId, mergedIds, area) {
-  const counts = state[inventoryCounts] ?? {};
-  const observations = state[inventoryObservations] ?? {};
-  const effects = state['domain-effects'] ?? {};
-  const direct = counts[inventoryCountKey(canonicalId, area)];
-  if (direct) return {itemId: canonicalId, entry: direct};
-  let best = null;
-  let bestOrder = null;
-  for (const aliasId of mergedIds) {
-    const entry = counts[inventoryCountKey(aliasId, area)];
-    if (!entry) continue;
-    const order = countOrder(effects, observations, entry, aliasId);
-    if (!bestOrder || compareOrder(order, bestOrder) > 0) {
-      best = {itemId: aliasId, entry};
-      bestOrder = order;
-    }
+  const groupIds = [canonicalId, ...mergedIds];
+  const timeline = buildInventoryTimeline(state, collectInventoryObservations(state, groupIds), []);
+  let winner = null;
+  for (const ev of timeline) {
+    if (ev.kind === 'count' && ev.area === area) winner = ev;
   }
-  return best;
+  if (!winner) return null;
+  return {
+    itemId: winner.itemId,
+    entry: {quantity: winner.quantity, effectId: winner.effectId},
+    estimated: winner.estimated === true
+  };
 }
 
 /** Collect all count observations for a canonical item group from seeded
@@ -292,6 +275,18 @@ export function collectInventoryObservations(state, groupIds) {
   return [...byEffect.values()];
 }
 
+/** Return true if any causal transfer already exists in an item's canonical group. */
+export function hasCausalInventoryTransfer(state, itemId, mergesOverride = null, isCausalEffect = null) {
+  const {groupIds} = resolveInventoryGroup(state, itemId, mergesOverride);
+  const groupSet = new Set(groupIds);
+  for (const tx of Object.values(state[inventoryTransfers] ?? {})) {
+    if (!tx || !groupSet.has(tx.itemId)) continue;
+    if (isCausalEffect && !isCausalEffect(tx.effectId)) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Return the maximum timestamp epoch among all causal observations and
  * transfers in an item's canonical group (or -Infinity if none). */
 export function latestCausalInventoryEpoch(state, itemId, mergesOverride = null, isCausalEffect = null) {
@@ -339,12 +334,17 @@ export function projectInventory(state) {
           && isInventoryArea(entry.toArea) && entry.fromArea !== entry.toArea
           && Number.isSafeInteger(entry.quantity) && entry.quantity > 0);
       if (!groupTransfers.length) {
+        const timeline = buildInventoryTimeline(state, collectInventoryObservations(state, groupIds), []);
+        const latestByArea = {};
+        for (const ev of timeline) {
+          if (ev.kind === 'count') latestByArea[ev.area] = ev;
+        }
         const estimatedAreas = [];
         const counts = Object.fromEntries(inventoryAreas.flatMap(area => {
-          const win = selectWinningCount(state, id, mergedIds, area);
+          const win = latestByArea[area];
           if (!win) return [];
-          if (observations[win.entry.effectId]?.estimated === true) estimatedAreas.push(area);
-          return [[area, win.entry.quantity]];
+          if (win.estimated === true || observations[win.effectId]?.estimated === true) estimatedAreas.push(area);
+          return [[area, win.quantity]];
         }));
         return {
           id,
@@ -356,6 +356,7 @@ export function projectInventory(state) {
       }
 
       const events = buildInventoryTimeline(state, collectInventoryObservations(state, groupIds), groupTransfers);
+      const transfersSinceRecount = sliceInventorySinceBarrier(events).filter(ev => ev.kind === 'transfer').length;
 
       const balances = {};
       const countedAreas = new Set();
@@ -418,6 +419,7 @@ export function projectInventory(state) {
         ...(estimatedAreas.length ? {estimatedAreas} : {}),
         ...(mergedIds.length ? {mergedIds} : {}),
         ...(transfers.length ? {transfers} : {}),
+        ...(transfersSinceRecount ? {transfersSinceRecount} : {}),
         ...(openReconciliations.length ? {reconciliations: openReconciliations} : {})
       };
     });

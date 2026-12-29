@@ -471,7 +471,8 @@ test('S1: skewed clocks and far-future timestamps cannot break conservation or r
  const d2=new LoroDoc();d2.setPeerId('123');
  commit(d2,planInventoryAction({doc:d2,before:[],after:[{id:'i2',name:'Beans',counts:{pantry:10}}],actionId:'c2a',author:'a',at:'2026-01-01T10:20:00.000Z'}));
  const r2=planInventoryAction({doc:d2,before:projectLocalCooking(d2).inventory,after:[{...projectLocalCooking(d2).inventory[0],counts:{pantry:5}}],actionId:'c2b',author:'a',at:'2026-01-01T10:10:00.000Z'});
- assert.throws(()=>checkPreconditions(d2,{...r2[0],data:{...r2[0].data,at:'2026-01-01T10:10:00.000Z'}},{importing:true}),/MALFORMED_COMMAND/);
+ // Local skewed recount is rejected; legacy count-only import is tolerated and ordered causally.
+ assert.throws(()=>checkPreconditions(d2,{...r2[0],data:{...r2[0].data,at:'2026-01-01T10:10:00.000Z'}}),/MALFORMED_COMMAND/);
  commit(d2,r2);
  const b2=projectLocalCooking(d2).inventory;
  commit(d2,planInventoryAction({doc:d2,before:b2,after:[{...b2[0],counts:{pantry:2,garage:3},transfers:[{id:'t2',itemId:'i2',fromArea:'pantry',toArea:'garage',quantity:3,at:'2026-01-01T10:11:00.000Z',status:'applied'}]}],actionId:'m2',author:'a',at:'2026-01-01T10:11:00.000Z'}));
@@ -513,10 +514,11 @@ test('S2, S3, S4, S6, S7: merges preserve counts, transfer deps stay bounded pas
  commit(mergeDoc,planInventoryAction({doc:mergeDoc,before:beforeMerge,after:[{...beforeMerge[0],counts:{pantry:8,garage:2},mergedIds:['b']}],actionId:'merge-ba',author:'a',at:'2026-01-01T11:00:00.000Z'}));
  assert.deepEqual(projectLocalCooking(mergeDoc).inventory[0].counts,{pantry:8,garage:2});
 
- // S3 & S4: 260 sequential transfers keep dependencyEffectIds <= 3 (well below 64) and seed cleanly without TOO_LARGE.
+ // S3 & N4: 50 sequential moves keep dependencyEffectIds <= 3, the 51st prompts a full recount,
+ // and recounting both areas resets the counter cleanly.
  const longDoc=new LoroDoc();longDoc.setPeerId('132');
  commit(longDoc,planInventoryAction({doc:longDoc,before:[],after:[{id:'long',name:'Flour',counts:{pantry:10,garage:10}}],actionId:'l-init',author:'a',at:'2026-01-01T00:00:00.000Z'}));
- for(let step=1;step<=260;step++){
+ for(let step=1;step<=50;step++){
   const cur=projectLocalCooking(longDoc).inventory;
   const fromArea=step%2===1?'pantry':'garage',toArea=step%2===1?'garage':'pantry';
   const nextCounts={...cur[0].counts,[fromArea]:cur[0].counts[fromArea]-1,[toArea]:cur[0].counts[toArea]+1};
@@ -526,11 +528,32 @@ test('S2, S3, S4, S6, S7: merges preserve counts, transfer deps stay bounded pas
   assert.ok(cmds[0].dependencyEffectIds.length<=3,`step ${step} had ${cmds[0].dependencyEffectIds.length} deps`);
   commit(longDoc,cmds);
  }
- assert.deepEqual(projectLocalCooking(longDoc).inventory[0].counts,{pantry:10,garage:10});
- const longSeed=projectCurrentSeed({LoroDoc,source:longDoc.export({mode:'snapshot'}),seedId:'s-long',peerId:'133',includeLocalMapping:true,schemaVersion:4});
+ assert.equal(projectLocalCooking(longDoc).inventory[0].transfersSinceRecount,50);
+ // 51st move before recounting both areas is rejected with a clear prompt.
+ {
+  const cur=projectLocalCooking(longDoc).inventory;
+  const txAt=new Date(Date.UTC(2026,0,1,0,0,51)).toISOString();
+  assert.throws(()=>planInventoryAction({doc:longDoc,before:cur,after:[{...cur[0],counts:{pantry:9,garage:11},transfers:[...cur[0].transfers,{id:'tx-51',itemId:'long',fromArea:'pantry',toArea:'garage',quantity:1,at:txAt,status:'applied'}]}],actionId:'l-51',author:'a',at:txAt}),/Record fresh Pantry and Garage counts/);
+ }
+ // Recounting both areas resets transfersSinceRecount so moving works again.
+ commit(longDoc,planInventoryAction({doc:longDoc,before:projectLocalCooking(longDoc).inventory,after:[{...projectLocalCooking(longDoc).inventory[0],counts:{pantry:9,garage:11}}],actionId:'l-rec',author:'a',at:'2026-01-01T00:02:00.000Z'}));
+ assert.equal(projectLocalCooking(longDoc).inventory[0].transfersSinceRecount,undefined);
+ // S4 seed collapse: even a 260-transfer chain without a recount collapses cleanly in v4 seed without TOO_LARGE.
+ const seedLongDoc=new LoroDoc();seedLongDoc.setPeerId('140');
+ commit(seedLongDoc,planInventoryAction({doc:seedLongDoc,before:[],after:[{id:'sl',name:'Flour',counts:{pantry:10,garage:10}}],actionId:'sl-init',author:'a',at:'2026-01-01T00:00:00.000Z'}));
+ let prevDep='sl-init:3';
+ for(let step=1;step<=260;step++){
+  const fromArea=step%2===1?'pantry':'garage',toArea=step%2===1?'garage':'pantry';
+  const txAt=new Date(Date.UTC(2026,0,1,0,0,step)).toISOString();
+  const tx={version:1,kind:'inventory-transfer',commandId:`sl-tx-${step}`,effectId:`sl-tx-${step}`,dependencyEffectIds:step===1?['sl-init:1','sl-init:2','sl-init:3']:['sl-init:1',prevDep],data:{itemId:'sl',fromArea,toArea,quantity:1,author:'a',at:txAt}};
+  commit(seedLongDoc,[tx]);
+  prevDep=tx.effectId;
+ }
+ assert.deepEqual(projectLocalCooking(seedLongDoc).inventory[0].counts,{pantry:10,garage:10});
+ const longSeed=projectCurrentSeed({LoroDoc,source:seedLongDoc.export({mode:'snapshot'}),seedId:'s-long',peerId:'133',includeLocalMapping:true,schemaVersion:4});
  verifyCurrentSeed({LoroDoc,snapshot:longSeed.snapshot,seed:longSeed,schemaVersion:4,requireComplete:true});
  assert.ok(longSeed.identities.length<=3);
- assert.ok(longSeed.localMapping.some(m=>Array.isArray(m.sourceEffectIds)&&m.sourceEffectIds.includes('tx-260')));
+ assert.ok(longSeed.localMapping.some(m=>Array.isArray(m.sourceEffectIds)&&m.sourceEffectIds.includes('sl-tx-260')));
  const longSeeded=new LoroDoc();longSeeded.import(longSeed.snapshot);
  assert.equal(Object.keys(longSeeded.toJSON()['inventory-transfers']??{}).length,0);
  assert.deepEqual(projectLocalCooking(longSeeded).inventory[0].counts,{pantry:10,garage:10});
@@ -584,4 +607,43 @@ test('S2, S3, S4, S6, S7: merges preserve counts, transfer deps stay bounded pas
  assert.equal(confirmCmds[0].data.quantity,3);
  commit(estDoc,confirmCmds);
  assert.equal(projectLocalCooking(estDoc).inventory[0].estimatedAreas,undefined);
+
+ // N1: old-format (4ee8129) merge batch where two counts share the exact same timestamp imports cleanly,
+ // and subsequent recounts, transfers, and v4 seeding succeed.
+ const legacyDoc=new LoroDoc();legacyDoc.setPeerId('141');
+ const legacyMergeAt='2026-01-01T10:05:00.000Z';
+ const legacyCmds=[
+  {version:1,kind:'inventory-item-create',commandId:'leg-a',effectId:'leg-a',dependencyEffectIds:[],data:{itemId:'rice-a',name:'Rice',author:'a',at:'2026-01-01T10:00:00.000Z'}},
+  {version:1,kind:'inventory-count',commandId:'leg-a-p',effectId:'leg-a-p',dependencyEffectIds:['leg-a'],data:{itemId:'rice-a',area:'pantry',quantity:5,author:'a',at:'2026-01-01T10:00:00.000Z'}},
+  {version:1,kind:'inventory-item-create',commandId:'leg-b',effectId:'leg-b',dependencyEffectIds:[],data:{itemId:'rice-b',name:'Rice',author:'b',at:'2026-01-01T10:01:00.000Z'}},
+  {version:1,kind:'inventory-count',commandId:'leg-b-g',effectId:'leg-b-g',dependencyEffectIds:['leg-b'],data:{itemId:'rice-b',area:'garage',quantity:2,author:'b',at:'2026-01-01T10:01:00.000Z'}},
+  {version:1,kind:'inventory-count',commandId:'leg-m-p',effectId:'leg-m-p',dependencyEffectIds:['leg-a','leg-a-p'],data:{itemId:'rice-a',area:'pantry',quantity:6,author:'a',at:legacyMergeAt}},
+  {version:1,kind:'inventory-count',commandId:'leg-m-g',effectId:'leg-m-g',dependencyEffectIds:['leg-a'],data:{itemId:'rice-a',area:'garage',quantity:2,author:'a',at:legacyMergeAt}},
+  {version:1,kind:'inventory-item-merge',commandId:'leg-m',effectId:'leg-m',dependencyEffectIds:['leg-b','leg-a'],data:{fromItemId:'rice-b',intoItemId:'rice-a',author:'a',at:legacyMergeAt}}
+ ];
+ for(const c of legacyCmds){checkPreconditions(legacyDoc,c,{importing:true});apply(legacyDoc,c);}
+ assert.deepEqual(projectLocalCooking(legacyDoc).inventory[0].counts,{pantry:6,garage:2});
+ const legacyRecount=planInventoryAction({doc:legacyDoc,before:projectLocalCooking(legacyDoc).inventory,after:[{...projectLocalCooking(legacyDoc).inventory[0],counts:{pantry:6,garage:4}}],actionId:'leg-r',author:'a',at:'2026-01-01T10:06:00.000Z'});
+ commit(legacyDoc,legacyRecount);
+ const legBeforeTx=projectLocalCooking(legacyDoc).inventory;
+ commit(legacyDoc,planInventoryAction({doc:legacyDoc,before:legBeforeTx,after:[{...legBeforeTx[0],counts:{pantry:7,garage:3},transfers:[{id:'leg-tx',itemId:'rice-a',fromArea:'garage',toArea:'pantry',quantity:1,at:'2026-01-01T10:07:00.000Z',status:'applied'}]}],actionId:'leg-t',author:'a',at:'2026-01-01T10:07:00.000Z'}));
+ assert.deepEqual(projectLocalCooking(legacyDoc).inventory[0].counts,{pantry:7,garage:3});
+ const legSeed=projectCurrentSeed({LoroDoc,source:legacyDoc.export({mode:'snapshot'}),seedId:'s-leg',peerId:'142',includeLocalMapping:true,schemaVersion:4});
+ verifyCurrentSeed({LoroDoc,snapshot:legSeed.snapshot,seed:legSeed,schemaVersion:4,requireComplete:true});
+
+ // N2: concurrent counts from peer 9 (10 @ 00:10) and peer 2 (4 @ 00:20) show 4 before any move,
+ // and moving 1 from garage (3) -> pantry yields 5/2 with zero stock jump!
+ const p9=new LoroDoc();p9.setPeerId('9');
+ commit(p9,planInventoryAction({doc:p9,before:[],after:[{id:'n2',name:'Sugar',counts:{garage:3}}],actionId:'n2-init',author:'a',at:'2026-01-01T00:01:00.000Z'}));
+ const p2=p9.fork();p2.setPeerId('2');
+ commit(p9,planInventoryAction({doc:p9,before:projectLocalCooking(p9).inventory,after:[{...projectLocalCooking(p9).inventory[0],counts:{pantry:10,garage:3}}],actionId:'n2-p9',author:'a',at:'2026-01-01T00:10:00.000Z'}));
+ commit(p2,planInventoryAction({doc:p2,before:projectLocalCooking(p2).inventory,after:[{...projectLocalCooking(p2).inventory[0],counts:{pantry:4,garage:3}}],actionId:'n2-p2',author:'b',at:'2026-01-01T00:20:00.000Z'}));
+ p9.import(p2.export({mode:'snapshot'}));
+ p2.import(p9.export({mode:'snapshot'}));
+ assert.deepEqual(projectLocalCooking(p9).inventory[0].counts,{pantry:4,garage:3});
+ assert.deepEqual(projectLocalCooking(p2).inventory[0].counts,{pantry:4,garage:3});
+ const n2Before=projectLocalCooking(p9).inventory;
+ commit(p9,planInventoryAction({doc:p9,before:n2Before,after:[{...n2Before[0],counts:{pantry:5,garage:2},transfers:[{id:'n2-tx',itemId:'n2',fromArea:'garage',toArea:'pantry',quantity:1,at:'2026-01-01T00:30:00.000Z',status:'applied'}]}],actionId:'n2-move',author:'a',at:'2026-01-01T00:30:00.000Z'}));
+ assert.deepEqual(projectLocalCooking(p9).inventory[0].counts,{pantry:5,garage:2});
+ assert.equal(projectLocalCooking(p9).inventory[0].reconciliations,undefined);
 });

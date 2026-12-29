@@ -106,11 +106,15 @@ export function useLoroContentRuntime(state:PersistedState,setState:Dispatch<Set
    actionIds.current.delete(key);
    if(inventoryChanged&&current.current===target){
     const {inventory}=await readCooking(workspace);
-    const next={...target,inventory};
-    projection.current={generation:projection.current.generation+1,replaced:current.current};
-    committed.current=next;
-    current.current=next;
-    setState(next);
+    if(current.current===target){
+     const next={...target,inventory};
+     projection.current={generation:projection.current.generation+1,replaced:current.current};
+     committed.current=next;
+     current.current=next;
+     setState(next);
+    }else{
+     committed.current=target;
+    }
    }else{
     committed.current=target;
    }
