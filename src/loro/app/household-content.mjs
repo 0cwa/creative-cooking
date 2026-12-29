@@ -5,8 +5,8 @@ import {planShoppingAction} from './shopping-actions.mjs';
 import {openSelectedRecipeCatalog,openShoppingRecipeCatalog,projectSelectedRecipes} from './selected-recipe-catalog.mjs';
 
 /** Use the platform's shared workspace operation boundary for reads and saves. */
-export function bindHouseholdContent({runtime,withCurrent=use=>use(),sequences,disclosure,originalRecipeDocuments=false,shoppingRecipeCopies=false}) {
- const readOnly=()=>{const a=runtime.authority;return !!(a?.activatedPolicy||a?.returnedPolicy||a?.adultRemoval||
+export function bindHouseholdContent({runtime,withCurrent=use=>use(),sequences,disclosure,originalRecipeDocuments=false,shoppingRecipeCopies=false,readOnly:forcedReadOnly=false}) {
+ const readOnly=()=>{const a=runtime.authority;return !!(forcedReadOnly||a?.activatedPolicy||a?.returnedPolicy||a?.adultRemoval||
   a?.draftRotation&&!runtime.draftRotationWritable);};
  const documentSetAuthority=()=>!!(runtime.authority?.installedSet||runtime.authority?.draftRotation||readOnly());
  const canCreate=()=>!readOnly()&&(!runtime.authority?.draftRotation||!!runtime.authority?.recipeDelivery);

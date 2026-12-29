@@ -1657,8 +1657,14 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   const v8LocalCommit={scopeId:scope.id,operationId:'v8-storage-op',expectedAuthority,
    documents:[{documentId:runtime.scope.documentId,bytes:v8Doc.export({mode:'snapshot'}),expectedRevision:v8Rev}],
    commands:[v8Cmd],outbound:[{object:v8Object,branchHead:runtime.scope.branchHead,epochId:runtime.scope.epochId}]};
-  // Raw v1 storage writes remain rejected even when v8 disclosure-aware writes are enabled.
+  // Raw v1 storage writes (existing or brand-new docs) remain rejected even when v8 disclosure-aware writes are enabled.
   assert.equal((await fresh.storage.commitLocal(v8LocalCommit)).error?.code,'CONFLICT');
+  const v8NewDocCmd={...v8Cmd,commandId:'v8-new-doc-cmd',effectId:'v8-new-doc-cmd',documentId:'v8-unowned-doc'};
+  const v8NewDocCommit={scopeId:scope.id,operationId:'v8-new-doc-op',expectedAuthority,
+   documents:[{documentId:'v8-unowned-doc',bytes:new LoroDoc().export({mode:'snapshot'}),expectedRevision:null}],
+   commands:[v8NewDocCmd],outbound:[{object:{...v8Object,id:'v8-new-doc-obj'},branchHead:runtime.scope.branchHead,epochId:runtime.scope.epochId}]};
+  assert.equal((await fresh.storage.commitLocal(v8NewDocCommit)).error?.code,'CONFLICT');
+  assert.equal((await fresh.storage.commitLocalGroup({groupId:'v8-new-doc-group',children:[v8NewDocCommit]})).error?.code,'CONFLICT');
   const v8ImportCommit={version:2,scopeId:scope.id,operationId:'import:v8-storage-object',expectedAuthority,
    itemId:'v8-storage-object',documents:v8LocalCommit.documents,commands:[v8Cmd],effectIds:['v8-storage-write']};
   assert.equal((await fresh.storage.commitImport(v8ImportCommit,{authorDevice:a.deviceId,bytes:v8Object.bytes})).error?.code,'CONFLICT');
@@ -1671,7 +1677,7 @@ test('imported archive recovers signed edits to the rotated recipe set after res
   const members=(await runtime.authorization()).members;
   for(const recipeId of [null,'soup','v7-pie']){
    const {policyBundle}=members.find(member=>member.recipeId===recipeId);
-   assert.ok(recipeId==='v7-pie'?policyBundle.sourceRevision>=0:policyBundle.sourceRevision>=1);
+   if(recipeId!=='v7-pie')assert.ok(policyBundle.sourceRevision>=1);
    assert.ok(policyBundle.entries.length);
    assert.ok(policyBundle.entries.every(entry=>entry.incomplete));
   }
@@ -1693,6 +1699,12 @@ test('imported archive recovers signed edits to the rotated recipe set after res
    ingredients:[{id:'ing-carrot',name:'Carrot',amount:'3',needsShopping:true}],
    steps:['Simmer'],stepIds:['step-1'],createdAt:at,updatedAt:at
   });
+  const {doc:v8StewDoc}=await freshContent.readRecipe('v8-stew');
+  const v8StewRoot=v8StewDoc.getMap('recipe-index').get('v8-stew');
+  const v8StewTitleHead=v8StewDoc.getMap('field-head:'+encodeURIComponent(JSON.stringify(['recipe','v8-stew','title']))).get('effect');
+  await freshContent.execute('v8-stew-rename',[{version:1,kind:'recipe-field',commandId:'v8-stew-rename',effectId:'v8-stew-rename',
+   dependencyEffectIds:[...new Set([v8StewRoot,v8StewTitleHead].filter(Boolean))],
+   data:{recipeId:'v8-stew',field:'title',value:'Recovered autumn stew',author:fresh.deviceId,at}}],'v8-stew');
   const beforeV8Shop=await freshContent.readCooking();
   const v8List=createShoppingList(beforeV8Shop.shopping??emptyShoppingState(),{id:'v8-list',cycleId:'v8-cycle',name:'Market',at});
   const v8Shop=appendShoppingItems(v8List,'v8-list',[
@@ -1723,7 +1735,7 @@ test('imported archive recovers signed edits to the rotated recipe set after res
    const reopenedContent=bindHouseholdContent({runtime:reopened,sequences:{reserve:async()=>survivor===a?aSeq++:bSeq++},
     disclosure:reopened.disclosure,shoppingRecipeCopies:true});
    const result=await reopenedContent.readCooking();
-   assert.ok(result.recipes.some(r=>r.id==='v8-stew'&&r.title==='Recovered stew'));
+   assert.ok(result.recipes.some(r=>r.id==='v8-stew'&&r.title==='Recovered autumn stew'));
    assert.ok(result.shopping.items.some(item=>item.id==='v8-copy-new'&&item.recipeId==='v8-stew'&&item.ingredientId==='ing-carrot'));
    assert.deepEqual(result.pantry.map(item=>item.name),['Roasted sea salt']);
   }
@@ -1742,6 +1754,16 @@ test('imported archive recovers signed edits to the rotated recipe set after res
    const nextSeq=await selectedAfterRestart.sequences.reserve(scope.id,'v8-post-restart-seq');
    assert.ok(nextSeq>=outboundFiles.length+1);
   }finally{selectedAfterRestart.sequences.close();}
+  // Pre-Wave-2c v8 installs (no enrollment/activation rows) still open read-only without fabricating a counter.
+  await openSQLiteTransaction(freshMetaDb)(true,async tx=>{
+   await tx.delete(JSON.stringify(['native-household-enrollment',scope.id]));
+   await tx.delete(JSON.stringify(['native-household-activation',scope.id]));
+  });
+  const legacyOpen=await freshPersistence.selection.openSelected();
+  try{
+   assert.equal(legacyOpen.recoveredReadOnly,true);
+   assert.throws(()=>legacyOpen.sequences.reserve(scope.id,'legacy-ro'),/READ_ONLY_WORKSPACE/);
+  }finally{legacyOpen.sequences.close();}
   }finally{
    freshPersistence?.close();freshMetaDb?.close();
    await rm(freshDir,{recursive:true,force:true});
@@ -1836,6 +1858,12 @@ test('invited multi-adult household exports verified draft-rotation parent for r
    ingredients:[{id:'curry-ing',name:'Ginger',amount:'1 tbsp',needsShopping:true}],
    steps:['Simmer'],stepIds:['curry-step'],createdAt:at,updatedAt:at
   });
+  const {doc:betaCurryDoc}=await beta.householdContent.readRecipe('beta-curry');
+  const betaCurryRoot=betaCurryDoc.getMap('recipe-index').get('beta-curry');
+  const betaCurryTitleHead=betaCurryDoc.getMap('field-head:'+encodeURIComponent(JSON.stringify(['recipe','beta-curry','title']))).get('effect');
+  await beta.householdContent.execute('beta-curry-rename',[{version:1,kind:'recipe-field',commandId:'beta-curry-rename',effectId:'beta-curry-rename',
+   dependencyEffectIds:[...new Set([betaCurryRoot,betaCurryTitleHead].filter(Boolean))],
+   data:{recipeId:'beta-curry',field:'title',value:'Spiced beta curry',author:beta.deviceId,at}}],'beta-curry');
   const {emptyShoppingState,createShoppingList,appendShoppingItems}=await import('../../domain/shopping.ts');
   const betaBeforeShop=await beta.householdContent.readCooking();
   const betaList=createShoppingList(betaBeforeShop.shopping??emptyShoppingState(),{id:'beta-list',cycleId:'beta-cycle',name:'Market',at});
@@ -1848,7 +1876,7 @@ test('invited multi-adult household exports verified draft-rotation parent for r
   beta.close();
   beta=await open('inv-beta');
   const betaReopened=await beta.householdContent.readCooking();
-  assert.ok(betaReopened.recipes.some(r=>r.id==='beta-curry'&&r.title==='Beta curry'));
+  assert.ok(betaReopened.recipes.some(r=>r.id==='beta-curry'&&r.title==='Spiced beta curry'));
   assert.ok(betaReopened.shopping.items.some(item=>item.id==='beta-copy'&&item.recipeId==='beta-curry'&&item.ingredientId==='curry-ing'));
   // Deleting an invited recipe in v7 must block public export so its ID is not exposed.
   const {doc:soupDoc}=await beta.householdContent.readRecipe('inv-soup');

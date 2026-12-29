@@ -112,7 +112,7 @@ async function open({name,create,openDatabase,openMaster,sodium,LoroDoc,decodeIm
   const draftRotation=selected?.draftRotation??(!selected?originalHouse.draftRotation:undefined);
   const household=await openWorkspaceHouseholdRuntime({storage,resolved:house,installedSet,activatedPolicy,returnedPolicy,adultRemoval,draftRotation,pin:activePin,provider,
    sodium,keys,signing:{...signing,publicKey:signingRef},wrapping,LoroDoc,decodeImportBlobMeta});
-  const readOnlyPolicy=activatedPolicy||returnedPolicy||adultRemoval||draftRotation&&!household.draftRotationWritable;
+  const readOnlyPolicy=activatedPolicy||returnedPolicy||adultRemoval||selected?.recoveredReadOnly||draftRotation&&!household.draftRotationWritable;
   const restrictedAuthority=readOnlyPolicy||draftRotation;
   const disclosure=disclosureService({storage,scope:activeScope,rootPin:activePin,provider,deviceId:r.device,
    installedSet:installedSet?{...installedSet,sodium,LoroDoc}:null,
@@ -130,7 +130,7 @@ async function open({name,create,openDatabase,openMaster,sodium,LoroDoc,decodeIm
    prepareJoinedSequences,finalizeJoinedSequences,randomUUID,withCurrent,sha256
   });
   const originalRecipeDocuments=!selected&&!installedSet&&!restrictedAuthority;
-  const shoppingRecipeCopies=!!installedSet||!!household.draftRotationWritable||originalRecipeDocuments;
+  const shoppingRecipeCopies=!readOnlyPolicy&&(!!installedSet||!!household.draftRotationWritable||originalRecipeDocuments);
   const cooking=cookingFiles({runtime:household,service:disclosure,
    recipeCatalogVersion:installedSet||draftRotation||originalRecipeDocuments?1:null,allowRecipeSources:shoppingRecipeCopies});
   let direct;
@@ -148,7 +148,7 @@ async function open({name,create,openDatabase,openMaster,sodium,LoroDoc,decodeIm
   const pairPersonal=personalPairing({sodium,storage,recipient:storage.recipient,store,provider,master,keys,
    signing,wrapping,signingKey:signingRef,wrappingKey:sodium.to_hex(wrappingPublicKey),deviceId:r.device,
    original:originalPersonal,selected:selectedPersonal,selection:personalSelection.value,LoroDoc,randomUUID});
-  const householdContent=bindHouseholdContent({runtime:household,withCurrent,sequences:joinedSequences??sequences,disclosure,originalRecipeDocuments,shoppingRecipeCopies});
+  const householdContent=bindHouseholdContent({runtime:household,withCurrent,sequences:joinedSequences??sequences,disclosure,originalRecipeDocuments,shoppingRecipeCopies,readOnly:!!readOnlyPolicy});
   const policyBranches=await bindPolicyBranches({runtime:household,keys,service:disclosure,sodium,withCurrent,eligible:!selected&&!installedSet&&!returnedPolicy&&!adultRemoval&&!draftRotation,activated:!!activatedPolicy});
   const installedRecipeIds=installedSet||restrictedAuthority?house.members.flatMap(member=>member.recipeId===null?[]:[member.recipeId]):undefined;
   return {
@@ -168,7 +168,7 @@ async function open({name,create,openDatabase,openMaster,sodium,LoroDoc,decodeIm
    needsDisclosureRenewal:policyStatus.needsRenewal||!!selected&&policyStatus.needsSetup,
    deviceId:r.device,wrappingPublicKey:sodium.to_hex(wrappingPublicKey),recovery,
    sequences:{reserve:(scopeId,operationId)=>{
-    if(scopeId!==selectedPersonal.scopeId){if((adultRemoval||(draftRotation&&!household.draftRotationWritable))&&scopeId===activeScope.id)throw Error('READ_ONLY_WORKSPACE');throw Error('INVALID_AUTHORITY');}
+    if(scopeId!==selectedPersonal.scopeId){if((adultRemoval||selected?.recoveredReadOnly||(draftRotation&&!household.draftRotationWritable))&&scopeId===activeScope.id)throw Error('READ_ONLY_WORKSPACE');throw Error('INVALID_AUTHORITY');}
     return sequences.reserve(r.personal,operationId);
    }},
    close:()=>{joinedSequences?.close();pairing.close();sequences.close();db.close();master.close()}

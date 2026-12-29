@@ -148,6 +148,9 @@ export function openNativeHouseholdPersistence({name, openDatabase, workspaceRun
         const fixedEnrollment=!!(verified.activatedPolicy || verified.adultRemoval || verified.draftRotation && !verified.recovered);
         if (fixedEnrollment && (enrollment?.stage !== 'active' || !activation || mayInitialize)) throw Error('MISSING_ENROLLMENT');
         if (mode === 'open' && (enrollment??legacy)?.stage === 'pending') throw Error('INCOMPLETE_ENROLLMENT');
+        if (mode === 'open' && verified.recovered && enrollment === undefined && legacy === undefined && activation === undefined) {
+          return {...verified, recoveredReadOnly: true, sequences: {reserve() { throw Error('READ_ONLY_WORKSPACE'); }, close() {}}};
+        }
         if((verified.installedSet || verified.recovered || activation !== undefined)&&!enrollment&&!legacy)throw Error('MISSING_ENROLLMENT');
         const counters = openDatabase(`${name}-${operationId}`);
         try {

@@ -1697,58 +1697,40 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     const slot=key('recipe-catalog',c.scopeId,binding.branchHead,recipeId);
     if (await tx.get(slot)!==undefined) conflict();
     if (installed) {
+      if (!installedKey || recipeDelivery?.version !== 1 || !isRecipeDocumentId(child.documentId) ||
+          installed.catalog.some((entry:any)=>entry.recipeId===recipeId||entry.documentId===child.documentId||
+            entry.documentId===binding.sourceDocumentId)) return conflict();
       if (rotated) {
-        if (!installedKey||recipeDelivery?.version!==1||!isRecipeDocumentId(child.documentId)||
-            rotated.manifest.newGeneration!==binding.documentGeneration||
+        if (rotated.manifest.newGeneration!==binding.documentGeneration||
             rotated.manifest.newEpochId!==binding.epochId||
-            rotated.manifest.entries?.[0]?.documentId!==binding.sourceDocumentId||
-            installed.catalog.some((entry:any)=>entry.recipeId===recipeId||entry.documentId===child.documentId||
-              entry.documentId===binding.sourceDocumentId)) return conflict();
-        const recipients=rotated.body?.grant?.recipients;
-        if (!denseArray(recipients,validId)||!recipients.length||recipients.length>33) return conflict();
-        const {record,catalog}=installedKey,{identity}=record;
-        if (identity.scope.kind!=='household'||identity.scope.id!==c.scopeId||identity.purpose!=='data'||
-            !denseArray(recipeDelivery.packets,(packet:any)=>Array.isArray(packet)&&packet.length===2&&validId(packet[0]))||
-            recipeDelivery.packets.length>32||
-            ('outbound' in c
-              ? identity.deviceId!==header.authorDevice||recipeDelivery.packets.length!==recipients.length-1
-              : !recipeDelivery.packets.length||!recipeDelivery.packets.some((packet:any)=>packet[0]===identity.deviceId))) return conflict();
-        await this.requireIncomingAuthor(tx,c.scopeId,identity.deviceId);
-        if ('outbound' in c) {
-          const seen=new Set<string>([identity.deviceId]);
-          for (const [deviceId] of recipeDelivery.packets) {
-            if (seen.has(deviceId)||!recipients.includes(deviceId)) return conflict();
-            seen.add(deviceId);
-            await this.requireIncomingAuthor(tx,c.scopeId,deviceId);
-          }
-        }
-        for (const documentId of [binding.sourceDocumentId,...installed.catalog.map((entry:any)=>entry.documentId)]) {
-          await this.requireUnusedProjectionIdentity(tx,c.scopeId,{...command,documentId});
-        }
-        if ((await installLocalKey(tx,record,catalog)).replayed) conflict();
-        this.fault?.('recipe-key');
+            rotated.manifest.entries?.[0]?.documentId!==binding.sourceDocumentId) return conflict();
       } else {
         const projected=await tx.get(key('projection-document',c.scopeId,binding.sourceDocumentId));
-        if(!installedKey||recipeDelivery?.version!==1||!isRecipeDocumentId(child.documentId)||
-           projected?.operationId!==installed.operationId||projected?.generation!==binding.documentGeneration||
-           installed.catalog.some((entry:any)=>entry.recipeId===recipeId||entry.documentId===child.documentId||
-             entry.documentId===binding.sourceDocumentId))return conflict();
-        const {record,catalog}=installedKey,{identity}=record;
-        if(identity.scope.kind!=='household'||identity.scope.id!==c.scopeId||identity.purpose!=='data'||
-           !denseArray(recipeDelivery.packets,(packet:any)=>Array.isArray(packet)&&packet.length===2&&validId(packet[0]))||
-           !recipeDelivery.packets.length||recipeDelivery.packets.length>32||
-           ('outbound' in c ? identity.deviceId!==header.authorDevice :
-              !recipeDelivery.packets.some((packet:any)=>packet[0]===identity.deviceId)))return conflict();
-        await this.requireIncomingAuthor(tx,c.scopeId,identity.deviceId);
-        if('outbound' in c){
-          for(const [deviceId] of recipeDelivery.packets)await this.requireIncomingAuthor(tx,c.scopeId,deviceId);
-        }
-        for(const documentId of [binding.sourceDocumentId,...installed.catalog.map((entry:any)=>entry.documentId)]){
-          await this.requireUnusedProjectionIdentity(tx,c.scopeId,{...command,documentId});
-        }
-        if((await installLocalKey(tx,record,catalog)).replayed)conflict();
-        this.fault?.('recipe-key');
+        if (projected?.operationId!==installed.operationId||projected?.generation!==binding.documentGeneration) return conflict();
       }
+      const recipients=rotated?rotated.body?.grant?.recipients:null;
+      if (rotated&&(!denseArray(recipients,validId)||!recipients.length||recipients.length>33)) return conflict();
+      const {record,catalog}=installedKey,{identity}=record;
+      if (identity.scope.kind!=='household'||identity.scope.id!==c.scopeId||identity.purpose!=='data'||
+          !denseArray(recipeDelivery.packets,(packet:any)=>Array.isArray(packet)&&packet.length===2&&validId(packet[0]))||
+          recipeDelivery.packets.length>32||
+          ('outbound' in c
+            ? identity.deviceId!==header.authorDevice||(rotated?recipeDelivery.packets.length!==recipients.length-1:!recipeDelivery.packets.length)
+            : !recipeDelivery.packets.length||!recipeDelivery.packets.some((packet:any)=>packet[0]===identity.deviceId))) return conflict();
+      await this.requireIncomingAuthor(tx,c.scopeId,identity.deviceId);
+      if ('outbound' in c) {
+        const seen=new Set<string>([identity.deviceId]);
+        for (const [deviceId] of recipeDelivery.packets) {
+          if (rotated&&(seen.has(deviceId)||!recipients.includes(deviceId))) return conflict();
+          seen.add(deviceId);
+          await this.requireIncomingAuthor(tx,c.scopeId,deviceId);
+        }
+      }
+      for (const documentId of [binding.sourceDocumentId,...installed.catalog.map((entry:any)=>entry.documentId)]) {
+        await this.requireUnusedProjectionIdentity(tx,c.scopeId,{...command,documentId});
+      }
+      if ((await installLocalKey(tx,record,catalog)).replayed) conflict();
+      this.fault?.('recipe-key');
     }else if(installedKey||recipeDelivery!==undefined)conflict();
     await tx.put(slot,{binding,recipeId,sourceRevision,documentId:child.documentId,effectId:command.effectId,objectId});
     this.fault?.('recipe-catalog');
@@ -2192,6 +2174,7 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
     const rotated=await this.draftRotationRecord(tx,scope,head);
     if(!rotated)return null;
     const index=rotated.saved.documents.findIndex(document=>document.documentId===documentId);
+    if(index<0)return null;
     const document=rotated.body?.documents?.[index];
     if(document?.documentId!==documentId||!validId(document.seed?.seedId)||
       !denseArray(document.seed?.identities,identity=>validId(identity?.commandId)&&validId(identity?.effectId))||
@@ -2342,6 +2325,8 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       const old = await tx.get(key('local',c.scopeId,c.operationId));
       if (old !== undefined) { if (old.inputKey !== k.value || !old.outcome) conflict(); validateOutcome(old.outcome,c.documents); await this.completedLocal(tx,c,k.value); return {ok:true,value:{outcome:old.outcome,replayed:true}}; }
       await this.requireAuthority(tx,c.expectedAuthority);
+      const localHead=c.expectedAuthority.record?.acceptedParent;
+      if (localHead && await this.draftRotationManifestVersion(tx, c.scopeId, localHead) !== null) conflict();
       for (const doc of c.documents) if (await this.draftRotationSeed(tx, c.scopeId, doc.documentId)) conflict();
       const outcome = await this.local(tx,c,k.value); this.fault?.('local');
       return {ok:true,value:{outcome,replayed:false}};
@@ -2363,6 +2348,8 @@ export class TransactionalStorage implements AtomicStorage, PairingAtomicStorage
       if (old !== undefined) { await this.completedGroup(tx,g,old,k.value); return {ok:true,value:{outcomes:old.outcomes,replayed:true}}; }
       for (const c of g.children) {
         await this.requireAuthority(tx,c.expectedAuthority); await this.identities(tx,c);
+        const localHead=c.expectedAuthority.record?.acceptedParent;
+        if (localHead && await this.draftRotationManifestVersion(tx, c.scopeId, localHead) !== null) conflict();
         for (const doc of c.documents) if (await this.draftRotationSeed(tx, c.scopeId, doc.documentId)) conflict();
       }
       const outcomes: SavedOutcome[] = [];
