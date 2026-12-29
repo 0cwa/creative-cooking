@@ -4,7 +4,7 @@ A local-first Expo / React Native cooking assistant built around the ingredients
 
 ## Getting started
 
-1. Open [Creative Cooking](https://0cwa.github.io/creative-cooking/) and choose **Set up my kitchen**. The next screen prepares your privacy summary automatically. Read it and choose **Accept settings and open my kitchen**. There is no account, payment, or API key to set up. Nothing is accepted on your behalf, and reloading before acceptance returns you to the privacy check.
+1. Open [Creative Cooking](https://0cwa.github.io/creative-cooking/) and choose **Start cooking**. Everything stays on this device with no account, payment, or API key to set up. Pressing **Start cooking** creates your kitchen and accepts on-device-only processing (which you can change later in Settings). If setup was interrupted before finishing, reloading lets you press **Start cooking** again to open the same kitchen without creating a duplicate.
 2. Add a few real ingredients in **Pantry**. A name is enough; quantities are not required. Stars describe how much you feel like eating an ingredient. Example chips only fill the input until you press **Add**.
 3. Open **Recipes** to browse three built-in ideas without an account, provider key, or network connection. Previewing changes nothing. **Save a copy** adds a normal recipe you can edit, scale, and use to plan a shopping list. You can also add your own recipe.
 4. On web, **Chef** currently saves private cooking notes by default. **Save note** does not request an AI reply. Cloud Chef requests remain disabled while disclosure storage is being verified; saving a cloud provider key does not enable them.
@@ -14,7 +14,7 @@ Built-in recipes are starting points, not personalized or allergy-safe recommend
 
 ### If your kitchen does not open
 
-The app waits for your pantry, recipes, and preferences to load before showing editing controls. If opening fails, **Try again** reopens the same saved kitchen. It does not delete your data or create a replacement. Follow the message for blocked browser storage, insufficient space, or an unsupported browser; **Show technical details** contains the original error for troubleshooting. Use **Recover an existing kitchen** if you have an encrypted recovery archive. Household invitation rules are optional under **More setup options** and can be managed later in Settings.
+The app waits for your pantry, recipes, and preferences to load before showing editing controls. If opening fails, **Try again** reopens the same saved kitchen. It does not delete your data or create a replacement. Follow the message for blocked browser storage, insufficient space, or an unsupported browser; **Show technical details** contains the original error for troubleshooting. Use **Recover an existing kitchen** if you have an encrypted recovery archive. Household tools and invitation rules can be managed later in Settings.
 
 ## MVP
 
