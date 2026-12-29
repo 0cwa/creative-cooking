@@ -24,26 +24,31 @@ async function joinedSequences({name,storage,scope,pin,pins,provider,deviceId,op
   const found=await storage.householdRecipient.find(scope.id,operationId);if(!found.ok)throw Error('INVALID_ADMISSION');
   if(mode!=='open'){
    const current=await storage.readPairingAuthority(scope);
-   if(!current.ok||await discoverSelectedAdultRemoval(current.value,provider)||await discoverSelectedDraftRotation(current.value,provider))throw Error('INVALID_ADMISSION');
+   if(!current.ok||await discoverSelectedAdultRemoval(current.value,provider))throw Error('INVALID_ADMISSION');
+   const draft=await discoverSelectedDraftRotation(current.value,provider);
+   if(draft&&!(mode==='prepare'&&confirmedParent===current.value?.acceptedParent||mode==='finalize'&&draft.recoveredDeviceId===deviceId))throw Error('INVALID_ADMISSION');
   }
   const verified=mode==='prepare'&&found.value?null:
    await joinedHouseholdAuthority({storage,scope,pin,pins,provider,sodium,deviceId,operationId,confirmedParent,legacy:found.value,paired,allowActivatedPolicy:mode==='open',allowAdultRemoval:mode==='open',allowDraftRotation:mode==='open'});
   if(mode!=='prepare'&&!verified)throw Error('MISSING_ADMISSION');
   const draftRotation=verified && 'draftRotation' in verified && verified.draftRotation;
   const recovered=verified && 'recovered' in verified && verified.recovered;
-  if(mode==='open'&&recovered){
-   return {sequences:{reserve:()=>{throw Error('READ_ONLY_WORKSPACE');},close:()=>{}},...verified!};
-  }
-  const readOnly=!!(verified?.activatedPolicy||verified?.adultRemoval||draftRotation);
-  const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+  const readOnly=!!(verified?.activatedPolicy||verified?.adultRemoval||draftRotation&&!recovered);
+  const readOnlyRecovered=()=>{
+   return {sequences:{reserve(){throw Error('READ_ONLY_WORKSPACE');},close(){}},recoveredReadOnly:true,...verified!};
+  };
+  let missingDb=false;
+  const db=await new Promise<IDBDatabase|null>((resolve,reject)=>{
    const q=indexedDB.open(`${name}-joined`,1);
    q.onupgradeneeded=()=>{
+    if(mode==='open'&&recovered){missingDb=true;q.transaction?.abort();return;}
     if(readOnly){q.transaction?.abort();reject(Error('MISSING_ENROLLMENT'));return;}
     q.result.createObjectStore('enrollments');
    };
    q.onsuccess=()=>resolve(q.result);
-   q.onerror=()=>reject(q.error);
+   q.onerror=()=>missingDb?resolve(null):reject(q.error);
   });
+  if(!db)return readOnlyRecovered();
   const bindingKey=[scope.id,'counter-binding'];
   const put=(value:any)=>new Promise<void>((resolve,reject)=>{
    const tx=db.transaction('enrollments','readwrite'),store=tx.objectStore('enrollments');
@@ -60,6 +65,7 @@ async function joinedSequences({name,storage,scope,pin,pins,provider,deviceId,op
    let enrollment=saved;
    const pending={version:2,stage:'pending',scopeId:scope.id,pin,deviceId,operationId,sequenceName};
    if(enrollment===undefined){
+    if(mode==='open'&&recovered&&savedBinding===undefined)return readOnlyRecovered();
     if(mode!=='prepare'||savedBinding!==undefined||found.value||verified)throw Error('MISSING_ENROLLMENT');
     const established=await storage.householdRecipient.hasDevice(scope.id,deviceId);
     if(!established.ok||established.value)throw Error('MISSING_ENROLLMENT');

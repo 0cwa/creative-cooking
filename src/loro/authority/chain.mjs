@@ -440,7 +440,12 @@ async function resolveRotationRuntimeAuthority({storage,scope,pin,provider,autho
  if(!selection || selection.index!==state.selections.length-1 || selection.to!==state.activeHead || state.activeHead!==record.acceptedParent || child.head!==state.activeHead || !members.length || members[0].recipeId!==null || members[0].documentId!==child.runtime.documentId || members.some(m=>m.keySlot.identity.deviceId!==authorDevice || !same(m.keySlot.identity.scope,scope)) || !same(record,await read(storage,scope)))throw Error('INVALID_AUTHORITY');
  const resolved=runtimeAuthority(scope,record,state,child,authorDevice);
  if(!same(record,await read(storage,scope)))throw Error('STALE_AUTHORITY');
- return {...resolved,members,...(opened.predecessorState?{predecessorState:opened.predecessorState,child,state}:{})};
+ const subjectDevices=state.events?.at(-1)?.event?.subject?.devices;
+ const deliveryAuthorizationSnapshot=state.events?.at(-1)?.rotation?.grant?.manifestHash;
+ const wrappingKeyRefs=Array.isArray(subjectDevices)&&subjectDevices.every(d=>typeof d?.deviceId==='string'&&typeof d?.wrappingKeyRef==='string'&&/^[0-9a-f]{64}$/.test(d.wrappingKeyRef))&&typeof deliveryAuthorizationSnapshot==='string'&&/^[0-9a-f]{64}$/.test(deliveryAuthorizationSnapshot)
+  ? Object.fromEntries(subjectDevices.map(d=>[d.deviceId,d.wrappingKeyRef]))
+  : undefined;
+ return {...resolved,members,...(wrappingKeyRefs?{wrappingKeyRefs,deliveryAuthorizationSnapshot}:{}),...(opened.predecessorState?{predecessorState:opened.predecessorState,child,state}:{})};
 }
 
 /** Explicitly resolve one authenticated return to an ordinary original source. */

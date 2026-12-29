@@ -15,7 +15,8 @@ export function disclosureService({storage,scope,rootPin,provider,deviceId,insta
  async function authority() {
   if(draftRotation){
    const resolved=await resolveDraftRotationRuntimeAuthority({storage,scope,pin:rootPin,provider,authorDevice:deviceId,...draftRotation});
-   const verified=await verifyAuthority(resolved.predecessorState,rootPin,provider);
+   const recovery=resolved.state?.events?.at(-1)?.rotation?.manifest?.version===8;
+   const verified=await verifyAuthority(resolved.predecessorState,rootPin,provider,{publicRotation:recovery});
    verified.nodes.set(resolved.child.head,resolved.child);
    verified.state=resolved.state;
    const current={revision:resolved.expectedAuthority.record.revision,activeHead:resolved.child.head,state:resolved.state};

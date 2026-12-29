@@ -191,12 +191,17 @@ export function householdTransfer({name,sodium,storage,master,provider,sessionSt
   if(!prior.ok)throw Error(prior.error.code);
   const expected=prior.value?.expected??raw.value;
   if(fresh&&(sourceRevision!==expected.revision||parentSnapshot!==expected.authorizationSnapshot))throw Error('STALE_AUTHORITY');
+  const joined=fresh?{name,storage,scope:sc,pin:confirmed.pin,provider,deviceId,
+   operationId:householdReceiverIds(sodium,sc,deviceId).operationId,confirmedParent:confirmed.head}:null;
   const opened=await withSecrets(({signingSecret,wrappingSecret})=>installDraftRotationRelease({
    storage,scope:sc,pin:confirmed.pin,provider,sodium,LoroDoc,keys:localKeys,release,
    recipientDeviceId:deviceId,recipientAdultId:fresh?recoveringAdultId:adultId,wrappingSecret,
    signSelection:body=>sodium.crypto_sign_detached(body,signingSecret),
-   confirmedHead:eventHash,confirmedGrantHash:grantHash,expectedRevision:expected.revision,expectedSnapshot:parentSnapshot,recoveryRequest,recoveryRegistration
+   confirmedHead:eventHash,confirmedGrantHash:grantHash,expectedRevision:expected.revision,expectedSnapshot:parentSnapshot,
+   recoveryRequest,recoveryRegistration,
+   prepareEnrollment:joined?()=>prepareJoinedSequences(joined):undefined
   }));
+  if(joined){const finalized=await finalizeJoinedSequences(joined);finalized.sequences.close();}
   return {acceptedHead:opened.head,scope:sc,replayed:!!prior.value};
  }
  return {publish,seal,publishedFiles,install,installExisting,installRecovery,installRecipeRecovery,installedRecovery,readRecoveryParent,completedProof(input){

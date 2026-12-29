@@ -1366,15 +1366,15 @@ async function joinedRotationScenario(draftRotation){
    assert.equal((await recipient.householdPairing.adultRemoval.status()).role,'sponsor');
    await assert.rejects(()=>recipient.householdPairing.adultRemoval.prepare({}),/READ_ONLY_WORKSPACE/);
   }
-  assert.throws(()=>recipient.sequences.reserve(scope.id,'blocked-counter'),/READ_ONLY_WORKSPACE/);
+  assert.throws(()=>recipient.sequences.reserve(scope.id,'blocked-counter'),draftRotation?/INVALID_AUTHORITY/:/READ_ONLY_WORKSPACE/);
   assert.ok(await recipient.sequences.reserve(recipient.personal.scope.scopeId,'rotation-personal-counter')>0);
   assert.deepEqual(await recipient.householdContent.readCooking(),before);
   assert.equal((await recipient.householdContent.readRecipe('joined-soup')).doc.getMap('recipe:joined-soup').get('title'),'Joined soup');
   if(draftRotation){
    assert.equal(recipient.draftRotationAccess,'sponsor');
    assert.equal(recipient.householdPairing.readOnly,true);
-   assert.equal(recipient.householdContent.canCreateRecipe,false);
-   assert.equal(recipient.householdContent.canLinkRecipeShopping,false);
+   assert.equal(recipient.householdContent.canCreateRecipe,true);
+   assert.equal(recipient.householdContent.canLinkRecipeShopping,true);
    assert.equal((await recipient.householdPairing.draftRotation.status()).head,recipient.household.scope.branchHead);
    assert.deepEqual(await recipient.cookingFiles.list(),[]);
   }else{

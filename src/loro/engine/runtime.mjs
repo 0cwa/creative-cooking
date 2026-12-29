@@ -37,14 +37,17 @@ export class OfflineRuntime {
   }
   get recipeId() { return this.#recipeId; }
   get draftRotationWritable() {
-    return this.authority?.draftRotation?.resolved?.state?.events?.at(-1)?.rotation?.manifest?.version===7;
+    return [7,8].includes(this.authority?.draftRotation?.resolved?.state?.events?.at(-1)?.rotation?.manifest?.version);
+  }
+  get #recipeCatalog() {
+    return this.authority?.installedSet?.recipeCatalog ?? this.authority?.recipeDelivery?.recipeCatalog ?? null;
   }
   async forRecipe(recipeId, creation = /** @type {{codec:any;prepareKey:()=>Promise<any>}|null} */(null)) {
     if (this.#recipeId !== null || !this.authority || (this.authority.kind ?? 'household') !== 'household') throw Error('INVALID_RECIPE_DOCUMENT');
-    if(creation&&(this.authority?.activatedPolicy||this.authority?.returnedPolicy||this.#rotation))throw Error('SOURCE_PROVENANCE_REQUIRED');
+    if(creation&&(this.authority?.activatedPolicy||this.authority?.returnedPolicy||(this.#rotation&&!(this.draftRotationWritable&&this.authority?.recipeDelivery))))throw Error('SOURCE_PROVENANCE_REQUIRED');
     const auth=await this.authorization(),{members}=auth;
     const documentId=await recipeDocumentId(this.scope,this.authority.rootPin,this.authority.provider,recipeId);
-    if(creation&&(!members||!this.authority.installedSet?.recipeCatalog||
+    if(creation&&(!members||!this.#recipeCatalog||
        members.some(entry=>entry.recipeId===recipeId||entry.documentId===documentId)))throw Error('INVALID_RECIPE_DOCUMENT');
     if(members&&!creation)await this.requireRecipeMember(auth,recipeId,documentId);
     return new OfflineRuntime({
@@ -54,14 +57,14 @@ export class OfflineRuntime {
   }
   async requireRecipeMember(auth,recipeId,documentId) {
     if(auth.members.some(entry=>entry.recipeId===recipeId&&entry.documentId===documentId))return;
-    const catalog=this.authority.installedSet?.recipeCatalog;
+    const catalog=this.#recipeCatalog;
     if(recipeId===null||!catalog||!(await catalog(this,auth,recipeId)).children.has(recipeId))throw Error('INVALID_RECIPE_DOCUMENT');
   }
   assertRecipeCommand(command,{replay=false}={}) {
-    if(this.authority?.installedSet&&
+    if((this.authority?.installedSet||this.authority?.draftRotation)&&
       (!replay&&(command.kind==='recipe-create')!==!!this.recipeCreation))throw Error('UNSUPPORTED_VERSION');
     if (this.#recipeId !== null && commandRecipeId(command) !== this.#recipeId) throw Error('INVALID_RECIPE_DOCUMENT');
-    if(this.authority?.draftRotation&&(command.kind==='recipe-create'||
+    if(this.authority?.draftRotation&&!this.draftRotationWritable&&(command.kind==='recipe-create'||
       ['shopping-item-create','shopping-item-put'].includes(command.kind)&&
         (command.data?.recipeId||command.data?.ingredientId||command.data?.recipeSource)||
       command.kind==='shopping-item-field'&&['recipeId','ingredientId'].includes(command.data?.field)&&command.data?.value))throw Error('UNSUPPORTED_VERSION');
@@ -131,9 +134,13 @@ export class OfflineRuntime {
     const {expectedAuthority,pairedSeed,sourceClaims}=await this.authorization();
     const stored=required(await this.storage.reopenBranchDocument(expectedAuthority,this.scope.documentId));
     if(this.#rotation){
-      if(!stored||!pairedSeed||
-        ((!this.draftRotationWritable||stored.revision===0)&&
-          (stored.revision!==0||!same(stored.bytes,pairedSeed.snapshot))))throw Error('INVALID_SOURCE');
+      if(pairedSeed){
+        if(!stored||
+          ((!this.draftRotationWritable||stored.revision===0)&&
+            (stored.revision!==0||!same(stored.bytes,pairedSeed.snapshot))))throw Error('INVALID_SOURCE');
+      }else if(!(this.draftRotationWritable&&this.#recipeId!==null&&(this.recipeCreation||stored))){
+        throw Error('INVALID_SOURCE');
+      }
     }
     if(sourceClaims){
       const claim=sourceClaims.find(row=>row.documentId===this.scope.documentId);
