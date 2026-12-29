@@ -109,9 +109,9 @@ test('everyday settings stay accessible while household tools and unavailable cl
 
   await openSavedCloudConnections(page);
   await expect(page.getByLabel('OpenRouter model')).toHaveValue('openrouter/free');
-  await expect(page.getByRole('button', {name:'Connect OpenRouter', exact:true})).toHaveCount(0);
-  await expect(page.getByPlaceholder('API key', {exact:true})).toHaveCount(0);
-  await expect(page.getByRole('button', {name:/^Save .+ API key$/})).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Connect OpenRouter', exact:true})).toBeVisible();
+  await expect(page.getByPlaceholder('API key', {exact:true})).toBeVisible();
+  await expect(page.getByRole('button', {name:/^Save .+ API key$/})).toBeVisible();
 });
 
 
@@ -130,7 +130,7 @@ test('a first-time friend link shows its saved default provider connection after
   await expect(page.getByText('Key saved', {exact:true})).toBeVisible();
   const saved = await page.evaluate(() => localStorage.getItem('creative-cooking-openrouter-key'));
   expect(saved).toMatch(/^sk-or-v1-/);
-  await expect(page.getByRole('button', {name:'Connect OpenRouter', exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Connect OpenRouter', exact:true})).toBeVisible();
   await page.reload();
   await openSavedCloudConnections(page);
   await expect(page.getByText('Key saved', {exact:true})).toBeVisible();

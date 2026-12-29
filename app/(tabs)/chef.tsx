@@ -469,7 +469,7 @@ export default function ChefScreen() {
             <View style={styles.modeCard}>
               <Text accessibilityRole="header" style={styles.modeTitle}>Private cooking notes</Text>
               <Text style={styles.modeText}>Messages stay private. Save meal ideas here for later; saving a note does not request an AI reply.</Text>
-              <Text style={styles.modeText}>Cloud Chef is currently unavailable in this workspace. You can browse recipe ideas now, without connecting an AI provider.</Text>
+              <Text style={styles.modeText}>Cloud Chef requests are optional and send only pantry ingredients you explicitly select and review under your household processing policy.</Text>
               <View style={styles.modeActions}>
                 <Pressable accessibilityRole="button" onPress={() => router.push('/recipes')} style={styles.modePrimaryButton}>
                   <Text style={styles.modePrimaryText}>Browse recipe ideas</Text>
@@ -480,9 +480,9 @@ export default function ChefScreen() {
               </View>
               <Text style={styles.modeHelp}>On compatible browsers, you can optionally download an experimental on-device Chef in Settings.</Text>
               <Pressable accessibilityRole="button" aria-expanded={cloudDetailsOpen} accessibilityState={{ expanded: cloudDetailsOpen }} onPress={() => setCloudDetailsOpen(!cloudDetailsOpen)} style={styles.modeDetailsButton}>
-                <Text style={styles.modeDetailsText}>{cloudDetailsOpen ? 'Hide cloud Chef details' : 'Why is cloud Chef unavailable?'}</Text>
+                <Text style={styles.modeDetailsText}>{cloudDetailsOpen ? 'Hide Cloud Chef' : 'Cloud Chef (reviewed shared request)'}</Text>
               </Pressable>
-              {cloudDetailsOpen && <SharedChefRequest items={app.pantry} providerId={app.settings.providerId} model={app.settings.model} onComplete={(text,proposals)=>app.appendChatMessage(chatMessage('assistant',text,proposals))}/>}
+              {cloudDetailsOpen && <SharedChefRequest items={app.pantry} providerId={app.settings.providerId} model={app.settings.model} validateRecipe={app.validateRecipe} onComplete={(text,proposals)=>app.appendChatMessage(chatMessage('assistant',text,proposals))}/>}
             </View>
           )}
           {localChefSelected && (

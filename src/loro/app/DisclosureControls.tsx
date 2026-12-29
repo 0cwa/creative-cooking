@@ -74,9 +74,8 @@ export function DisclosureControls({items}:{items:{id:string;name:string}[]}) {
      </Pressable>
     </View>
    ):null}
-   <Text style={styles.copy}>External shared requests are temporarily unavailable while disclosure storage is being verified.</Text>
    <Text style={styles.copy}>{pending===null?'Checking pending updates…':`${pending} incoming update${pending===1?'':'s'} waiting: the policy governing their offline creation cannot yet be proven. Their encrypted bytes remain stored.`}</Text>
-   <Pressable accessibilityRole="button" disabled onPress={()=>setOpen(!open)} style={[styles.button,styles.buttonDisabled]}>
+   <Pressable accessibilityRole="button" disabled={!current||workspace.readOnly} onPress={()=>setOpen(!open)} style={[styles.button,(!current||workspace.readOnly)&&styles.buttonDisabled]}>
     <Text style={styles.buttonText}>{open?'Close external cooking request':'Review an external cooking request'}</Text>
    </Pressable>
    {open?(
