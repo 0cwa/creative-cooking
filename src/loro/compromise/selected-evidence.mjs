@@ -2,7 +2,7 @@ import {observeSelectedSourceSet} from '../projection/selected-sources.mjs';
 import {authenticateEvidence} from './authenticated-evidence.mjs';
 import {REVIEW_LIMITS} from './review.mjs';
 import {commandRecipeId} from '../domain/recipe-document.mjs';
-import {validateOperations} from '../domain/registry.mjs';
+import {checkPreconditions,validateOperations} from '../domain/registry.mjs';
 
 // Verifies only the supplied current-head candidates; this is not a history or
 // a compromise boundary. Bytes are copied before any asynchronous work.
@@ -28,6 +28,7 @@ export async function verifySelectedEvidence(runtime,candidates) {
    target.assertRecipeCommand(evidence.command,{replay:true});
    if(recipeId===null&&commandRecipeId(evidence.command)!==null)throw Error('INVALID_RECIPE_DOCUMENT');
    const prior=source.doc.forkAt(evidence.meta.frontiers),start=prior.oplogVersion();
+   if(evidence.command.kind==='inventory-item-merge')checkPreconditions(prior,evidence.command,{importing:true});
    if(prior.import(evidence.update).pending?.size)throw Error('INSUFFICIENT_EVIDENCE');
    validateOperations(evidence.command,prior.exportJsonUpdates(start,undefined,false).changes);
    results.push({status:'verified',documentId:item.documentId,recipeId,bytes:item.bytes,evidence});

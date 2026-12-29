@@ -56,3 +56,255 @@ test('buy again moves a rated pantry item to shopping and a purchase restores th
  const reopened=new LoroDoc();reopened.import(doc.export({mode:'snapshot'}));assert.deepEqual(projectLocalCooking(reopened),local);
  assert.throws(()=>planShoppingAction({doc,before:shopping,after:shopping,pantryBefore:pantry,pantryAfter:[{...pantry[0],name:'Paprika'}],actionId:'bad',author:'a',at:later}),/UNSUPPORTED_EDIT/);
 });
+
+test('area observations, recurring needs and acquisitions remain distinct on reopen', async () => {
+ const {planInventoryAction}=await import('../app/inventory-actions.mjs');
+ const {projectLocalCooking}=await import('./app-projection.mjs');
+ const doc=new LoroDoc();
+ doc.setPeerId('51');
+ const commit=commands=>{
+  for(const command of commands){
+   checkPreconditions(doc,command);
+   apply(doc,command);
+  }
+ };
+ const seed=schemaVersion=>projectCurrentSeed({LoroDoc,source:doc.export({mode:'snapshot'}),
+  seedId:'inventory-seed',peerId:'53',schemaVersion});
+ assert.equal(projectLocalCooking(doc).inventory,undefined);
+ assert.equal(Object.keys(doc.toJSON()).some(name=>name.startsWith('inventory-')),false);
+ for(const version of [1,4])assert.doesNotThrow(()=>seed(version));
+
+ const inventory=[{id:'stock',name:'Batteries',counts:{garage:10,pantry:0}}];
+ const counts=planInventoryAction({doc,before:[],after:inventory,actionId:'count',author:'a',at});
+ assert.throws(()=>checkPreconditions(doc,counts[1]),/MISSING_DEPENDENCY/);
+ assert.throws(()=>validate({...counts[1],data:{...counts[1].data,area:'shed'}}),/MALFORMED/);
+ commit(counts);
+ for(const version of [1,4])assert.throws(()=>seed(version),/UNSUPPORTED_SEED_SOURCE/);
+
+ const destination={itemId:'stock',area:'garage'};
+ let shopping=emptyShoppingState();
+ let pantry=[];
+ const plan=(after,pantryAfter,actionId)=>planShoppingAction({doc,before:shopping,after,
+  pantryBefore:pantry,pantryAfter,actionId,author:'a',at});
+ const save=(next,actionId,nextPantry=pantry)=>{
+  commit(plan(next,nextPantry,actionId));
+  shopping=next;
+  pantry=nextPantry;
+ };
+ save(appendShoppingItems(createShoppingList(shopping,{id:'list',cycleId:'first',name:'Market',at}),'list',[
+  {id:'need',name:'Batteries',displayQuantity:'3',inventory:destination,at},
+  {id:'legacy',name:'Carrots',at}
+ ]),'needs');
+ assert.equal(projectCooking(doc).shopping.purchases.length,0);
+ save(setShoppingItemChecked(setShoppingItemChecked(shopping,'need','first',true,at),'legacy','first',true,at),'check');
+ const first=applyShoppingPurchase(shopping,pantry,{id:'purchase-one',listId:'list',purchaseCycleId:'first',purchasedAt:at,inventoryQuantities:{need:2}});
+ const [purchase]=plan(first.shopping,first.pantry,'purchase-one');
+ const {acquisitions:_omitted,...withoutAcquisitions}=purchase.data;
+ assert.doesNotThrow(()=>validate({...purchase,data:withoutAcquisitions}));
+ assert.throws(()=>checkPreconditions(doc,{...purchase,data:withoutAcquisitions}),/MALFORMED/);
+ assert.throws(()=>checkPreconditions(doc,{...purchase,data:{...purchase.data,
+  acquisitions:[{shoppingItemId:'need',...destination,area:'pantry',quantity:3}]}}),/MALFORMED/);
+ save(first.shopping,'purchase-one',first.pantry);
+ save(startNewPurchaseCycle(shopping,'list','second',later),'next-cycle');
+ assert.equal(projectCooking(doc).shopping.items.find(item=>item.id==='need').checked,false);
+ assert.equal(projectCooking(doc).shopping.items.find(item=>item.id==='need').displayQuantity,'3');
+ save(setShoppingItemChecked(shopping,'need','second',true,later),'check-again');
+ const second=applyShoppingPurchase(shopping,pantry,{id:'purchase-two',listId:'list',purchaseCycleId:'second',purchasedAt:later,inventoryQuantities:{need:5}});
+ save(second.shopping,'purchase-two',second.pantry);
+
+ const reopened=new LoroDoc();
+ reopened.import(doc.export({mode:'snapshot'}));
+ const result=projectLocalCooking(reopened);
+ assert.deepEqual(result.inventory,inventory);
+ assert.deepEqual(result.pantry.map(item=>item.name),['Carrots']);
+ assert.deepEqual(result.shopping.items.find(item=>item.id==='need').inventory,destination);
+ assert.deepEqual(result.shopping.purchases.map(purchase=>[purchase.id,purchase.acquisitions]),[
+  ['purchase-one',[{shoppingItemId:'need',...destination,quantity:2}]],
+  ['purchase-two',[{shoppingItemId:'need',...destination,quantity:5}]]
+ ]);
+});
+
+test('buy again ignores same-name inventory recurring needs when replenishing Pantry', async () => {
+ const {planInventoryAction}=await import('../app/inventory-actions.mjs');
+ const {planPantryAction}=await import('../app/pantry-actions.mjs');
+ const {projectLocalCooking}=await import('./app-projection.mjs');
+ const {buyAgainFromPantry}=await import('../../domain/shopping.ts');
+ const doc=new LoroDoc();doc.setPeerId('61');
+ const commit=commands=>{for(const command of commands){checkPreconditions(doc,command);apply(doc,command);}};
+ const rated=[{id:'p-rice',name:'Rice',preference:4,createdAt:at,updatedAt:at}];
+ commit(planPantryAction({doc,before:[],after:rated,actionId:'pantry-rice',author:'a',at}));
+ commit(planInventoryAction({doc,before:[],after:[{id:'inv-rice',name:'Rice',counts:{garage:5}}],actionId:'inv-rice',author:'a',at}));
+ let shopping=createShoppingList(emptyShoppingState(),{id:'list',cycleId:'c1',name:'Market',at});
+ shopping=appendShoppingItems(shopping,'list',[{id:'need-rice',name:'Rice',displayQuantity:'2',inventory:{itemId:'inv-rice',area:'garage'},at}]);
+ commit(planShoppingAction({doc,before:emptyShoppingState(),after:shopping,pantryBefore:rated,pantryAfter:rated,actionId:'need',author:'a',at}));
+ let pantry=rated;
+ const moved=buyAgainFromPantry(shopping,pantry,{},{pantryItemId:'p-rice',itemId:'buy-rice',newList:{id:'unused',cycleId:'unused',name:'x',at:later},at:later});
+ assert.equal(moved.alreadyListed,false);
+ assert.equal(moved.shopping.items.length,2);
+ commit(planShoppingAction({doc,before:shopping,after:moved.shopping,pantryBefore:pantry,pantryAfter:moved.pantry,actionId:'buy-again',author:'a',at:later}));
+ shopping=moved.shopping;pantry=moved.pantry;
+ shopping=setShoppingItemChecked(setShoppingItemChecked(shopping,'need-rice','c1',true,later),'buy-rice','c1',true,later);
+ commit(planShoppingAction({doc,before:moved.shopping,after:shopping,pantryBefore:pantry,pantryAfter:pantry,actionId:'check',author:'a',at:later}));
+ const localBefore=projectLocalCooking(doc);
+ const purchase=applyShoppingPurchase(shopping,pantry,{id:'buy-both',listId:'list',purchaseCycleId:'c1',purchasedAt:later,inventoryQuantities:{'need-rice':3}},localBefore.rememberedPantryPreferences);
+ commit(planShoppingAction({doc,before:shopping,after:purchase.shopping,pantryBefore:pantry,pantryAfter:purchase.pantry,actionId:'purchase-both',author:'a',at:later}));
+ const local=projectLocalCooking(doc);
+ assert.deepEqual(local.pantry.map(item=>[item.name,item.preference]),[['Rice',4]]);
+ assert.deepEqual(local.shopping.purchases[0].acquisitions,[{shoppingItemId:'need-rice',itemId:'inv-rice',area:'garage',quantity:3}]);
+});
+
+test('offline duplicate inventory items can be merged while preserving purchase links and resolving concurrent cycles', async () => {
+ const {planInventoryAction}=await import('../app/inventory-actions.mjs');
+ const {projectLocalCooking}=await import('./app-projection.mjs');
+ const peerA=new LoroDoc();peerA.setPeerId('71');
+ const peerB=new LoroDoc();peerB.setPeerId('72');
+ const commit=(doc,commands,options={})=>{for(const command of commands){checkPreconditions(doc,command,options);apply(doc,command);}};
+ commit(peerA,planInventoryAction({doc:peerA,before:[],after:[{id:'item-a',name:'Batteries',counts:{garage:10}}],actionId:'a-create',author:'a',at}));
+ commit(peerB,planInventoryAction({doc:peerB,before:[],after:[{id:'item-b',name:'Batteries',counts:{pantry:4}}],actionId:'b-create',author:'b',at}));
+ let shopB=createShoppingList(emptyShoppingState(),{id:'list-b',cycleId:'c1',name:'Hardware',at});
+ shopB=appendShoppingItems(shopB,'list-b',[{id:'need-b',name:'Batteries',displayQuantity:'2',inventory:{itemId:'item-b',area:'garage'},at}]);
+ commit(peerB,planShoppingAction({doc:peerB,before:emptyShoppingState(),after:shopB,pantryBefore:[],pantryAfter:[],actionId:'b-need',author:'b',at}));
+ const checkedB=setShoppingItemChecked(shopB,'need-b','c1',true,later);
+ commit(peerB,planShoppingAction({doc:peerB,before:shopB,after:checkedB,pantryBefore:[],pantryAfter:[],actionId:'b-check',author:'b',at:later}));
+ const boughtB=applyShoppingPurchase(checkedB,[],{id:'buy-b',listId:'list-b',purchaseCycleId:'c1',purchasedAt:later,inventoryQuantities:{'need-b':6}});
+ commit(peerB,planShoppingAction({doc:peerB,before:checkedB,after:boughtB.shopping,pantryBefore:[],pantryAfter:[],actionId:'b-buy',author:'b',at:later}));
+ peerA.import(peerB.export({mode:'snapshot'}));
+ peerB.import(peerA.export({mode:'snapshot'}));
+ const beforeMerge=projectLocalCooking(peerA).inventory;
+ assert.equal(beforeMerge.length,2);
+ assert.throws(()=>planInventoryAction({doc:peerA,before:beforeMerge,after:[beforeMerge[0]],actionId:'drop',author:'a',at:later}),/UNSUPPORTED_EDIT/);
+ const mergedState=[{id:'item-a',name:'Batteries',counts:{garage:10,pantry:4},mergedIds:['item-b']}];
+ const mergeCmds=planInventoryAction({doc:peerA,before:beforeMerge,after:mergedState,actionId:'merge-ab',author:'a',at:later});
+ assert.ok(mergeCmds.some(c=>c.kind==='inventory-item-merge'&&c.data.fromItemId==='item-b'&&c.data.intoItemId==='item-a'));
+ commit(peerA,mergeCmds);
+ const reopened=new LoroDoc();reopened.import(peerA.export({mode:'snapshot'}));
+ const afterA=projectLocalCooking(reopened);
+ assert.deepEqual(afterA.inventory,mergedState);
+ assert.deepEqual(afterA.shopping.purchases[0].acquisitions,[{shoppingItemId:'need-b',itemId:'item-b',area:'garage',quantity:6}]);
+ // Concurrent reverse merge (item-a -> item-b) on peerB converges deterministically without cycles.
+ const reverseCmds=planInventoryAction({doc:peerB,before:projectLocalCooking(peerB).inventory,after:[{id:'item-b',name:'Batteries',counts:{garage:10,pantry:4},mergedIds:['item-a']}],actionId:'merge-ba',author:'b',at:later});
+ commit(peerB,reverseCmds);
+ peerA.import(peerB.export({mode:'snapshot'}));
+ peerB.import(peerA.export({mode:'snapshot'}));
+ assert.deepEqual(projectLocalCooking(peerA).inventory,projectLocalCooking(peerB).inventory);
+ assert.equal(projectLocalCooking(peerA).inventory.length,1);
+ assert.deepEqual(projectLocalCooking(peerA).inventory[0].mergedIds,['item-b']);
+
+ // S8: cycle representative (item-a) can still absorb another duplicate (item-c) and be merged into an earlier ID (item-0).
+ commit(peerA,planInventoryAction({doc:peerA,before:projectLocalCooking(peerA).inventory,after:[...projectLocalCooking(peerA).inventory,{id:'item-c',name:'Batteries',counts:{}}],actionId:'c-create',author:'a',at:later}));
+ const withC=projectLocalCooking(peerA).inventory;
+ const mergeCIntoA=planInventoryAction({doc:peerA,before:withC,after:[{id:'item-a',name:'Batteries',counts:{garage:10,pantry:4},mergedIds:['item-b','item-c']}],actionId:'merge-ca',author:'a',at:later});
+ commit(peerA,mergeCIntoA);
+ assert.deepEqual(projectLocalCooking(peerA).inventory,[{id:'item-a',name:'Batteries',counts:{garage:10,pantry:4},mergedIds:['item-b','item-c']}]);
+ commit(peerA,planInventoryAction({doc:peerA,before:projectLocalCooking(peerA).inventory,after:[{id:'item-0',name:'Batteries',counts:{}},...projectLocalCooking(peerA).inventory],actionId:'0-create',author:'a',at:later}));
+ const withZero=projectLocalCooking(peerA).inventory;
+ const mergeAIntoZero=planInventoryAction({doc:peerA,before:withZero,after:[{id:'item-0',name:'Batteries',counts:{},mergedIds:['item-a','item-b','item-c']}],actionId:'merge-a0',author:'a',at:later});
+ commit(peerA,mergeAIntoZero);
+ // S7 fallback also preserves counts from absorbed items when target has no direct count yet.
+ assert.deepEqual(projectLocalCooking(peerA).inventory,[{id:'item-0',name:'Batteries',counts:{garage:10,pantry:4},mergedIds:['item-a','item-b','item-c']}]);
+});
+
+test('offline count on a merged duplicate remains visible, updatable, and unrelated merges are rejected', async () => {
+ const {planInventoryAction}=await import('../app/inventory-actions.mjs');
+ const {projectLocalCooking}=await import('./app-projection.mjs');
+ const peerA=new LoroDoc();peerA.setPeerId('81');
+ const peerB=new LoroDoc();peerB.setPeerId('82');
+ const commit=(doc,commands,options={})=>{for(const command of commands){checkPreconditions(doc,command,options);apply(doc,command);}};
+ commit(peerA,planInventoryAction({doc:peerA,before:[],after:[{id:'item-a',name:'Batteries',counts:{pantry:4}}],actionId:'a-init',author:'a',at}));
+ commit(peerB,planInventoryAction({doc:peerB,before:[],after:[{id:'item-b',name:'Batteries',counts:{}}],actionId:'b-init',author:'b',at}));
+ peerA.import(peerB.export({mode:'snapshot'}));
+ peerB.import(peerA.export({mode:'snapshot'}));
+ // Offline: peerA merges item-b -> item-a while peerB records garage: 8 on item-b.
+ commit(peerA,planInventoryAction({doc:peerA,before:projectLocalCooking(peerA).inventory,after:[{id:'item-a',name:'Batteries',counts:{pantry:4},mergedIds:['item-b']}],actionId:'a-merge',author:'a',at:later}));
+ commit(peerB,planInventoryAction({doc:peerB,before:projectLocalCooking(peerB).inventory,after:[{id:'item-a',name:'Batteries',counts:{pantry:4}},{id:'item-b',name:'Batteries',counts:{garage:8}}],actionId:'b-count',author:'b',at:later}));
+ peerA.import(peerB.export({mode:'snapshot'}));
+ peerB.import(peerA.export({mode:'snapshot'}));
+ assert.deepEqual(projectLocalCooking(peerA).inventory,[{id:'item-a',name:'Batteries',counts:{pantry:4,garage:8},mergedIds:['item-b']}]);
+ assert.deepEqual(projectLocalCooking(peerB).inventory,projectLocalCooking(peerA).inventory);
+ // Subsequent count update on the fallback-projected area succeeds cleanly.
+ commit(peerA,planInventoryAction({doc:peerA,before:projectLocalCooking(peerA).inventory,after:[{id:'item-a',name:'Batteries',counts:{pantry:4,garage:12},mergedIds:['item-b']}],actionId:'a-recount',author:'a',at:later}));
+ assert.deepEqual(projectLocalCooking(peerA).inventory,[{id:'item-a',name:'Batteries',counts:{pantry:4,garage:12},mergedIds:['item-b']}]);
+
+ // S9: merging unrelated items (Flour into Batteries) is rejected locally and on import.
+ commit(peerA,planInventoryAction({doc:peerA,before:projectLocalCooking(peerA).inventory,after:[...projectLocalCooking(peerA).inventory,{id:'item-flour',name:'Flour',counts:{pantry:2}}],actionId:'flour',author:'a',at:later}));
+ const itemsMap=peerA.getMap('inventory-items');
+ const unrelatedMerge={version:1,kind:'inventory-item-merge',commandId:'bad-merge',effectId:'bad-merge',dependencyEffectIds:[itemsMap.get('item-flour').effectId,itemsMap.get('item-a').effectId],data:{fromItemId:'item-flour',intoItemId:'item-a',author:'a',at:later}};
+ assert.throws(()=>checkPreconditions(peerA,unrelatedMerge),/MALFORMED_COMMAND/);
+ assert.throws(()=>checkPreconditions(peerA,unrelatedMerge,{importing:true}),/MALFORMED_COMMAND/);
+
+ // S13: importing a merge targeting an already-absorbed item at the sender's causal snapshot is rejected.
+ commit(peerA,planInventoryAction({doc:peerA,before:projectLocalCooking(peerA).inventory,after:[...projectLocalCooking(peerA).inventory,{id:'item-d',name:'Batteries',counts:{}}],actionId:'d-create',author:'a',at:later}));
+ const mergesMap=peerA.getMap('inventory-merges');
+ const hijackAbsorbed={version:1,kind:'inventory-item-merge',commandId:'hijack',effectId:'hijack',dependencyEffectIds:[itemsMap.get('item-b').effectId,itemsMap.get('item-d').effectId,mergesMap.get('item-b').effectId],data:{fromItemId:'item-b',intoItemId:'item-d',author:'a',at:later}};
+ assert.throws(()=>checkPreconditions(peerA,hijackAbsorbed,{importing:true}),/CONFLICT/);
+});
+
+test('confirming an inherited count during a second merge writes it directly, and fallback compares UTC timestamps', async () => {
+ const {planInventoryAction}=await import('../app/inventory-actions.mjs');
+ const {projectLocalCooking}=await import('./app-projection.mjs');
+ // S11: item-a has inherited garage: 4 from item-b; merging newer item-c (garage: 8) while confirming 4 persists 4 directly.
+ const doc=new LoroDoc();doc.setPeerId('91');
+ const commit=(d,cmds)=>{for(const c of cmds){checkPreconditions(d,c);apply(d,c);}};
+ commit(doc,planInventoryAction({doc,before:[],after:[{id:'item-a',name:'Batteries',counts:{}}],actionId:'a',author:'a',at:'2026-01-01T10:00:00.000Z'}));
+ commit(doc,planInventoryAction({doc,before:projectLocalCooking(doc).inventory,after:[{id:'item-a',name:'Batteries',counts:{}},{id:'item-b',name:'Batteries',counts:{garage:4}}],actionId:'b',author:'a',at:'2026-01-01T11:00:00.000Z'}));
+ // Merge item-b into item-a without writing direct count on item-a.
+ const items=doc.getMap('inventory-items');
+ commit(doc,[{version:1,kind:'inventory-item-merge',commandId:'m-ba',effectId:'m-ba',dependencyEffectIds:[items.get('item-b').effectId,items.get('item-a').effectId],data:{fromItemId:'item-b',intoItemId:'item-a',author:'a',at:'2026-01-01T11:30:00.000Z'}}]);
+ assert.deepEqual(projectLocalCooking(doc).inventory,[{id:'item-a',name:'Batteries',counts:{garage:4},mergedIds:['item-b']}]);
+ commit(doc,planInventoryAction({doc,before:projectLocalCooking(doc).inventory,after:[...projectLocalCooking(doc).inventory,{id:'item-c',name:'Batteries',counts:{garage:8}}],actionId:'c',author:'a',at:'2026-01-01T12:00:00.000Z'}));
+ const beforeSecond=projectLocalCooking(doc).inventory;
+ const secondMerge=planInventoryAction({doc,before:beforeSecond,after:[{id:'item-a',name:'Batteries',counts:{garage:4},mergedIds:['item-b','item-c']}],actionId:'m-ca',author:'a',at:'2026-01-01T13:00:00.000Z'});
+ assert.ok(secondMerge.some(c=>c.kind==='inventory-count'&&c.data.itemId==='item-a'&&c.data.area==='garage'&&c.data.quantity===4));
+ commit(doc,secondMerge);
+ assert.deepEqual(projectLocalCooking(doc).inventory,[{id:'item-a',name:'Batteries',counts:{garage:4},mergedIds:['item-b','item-c']}]);
+
+ // S12: fallback timestamp comparison uses UTC instant, not raw string order (+02:00 12:00 = 10:00Z < 11:00Z).
+ const tzDoc=new LoroDoc();tzDoc.setPeerId('92');
+ commit(tzDoc,planInventoryAction({doc:tzDoc,before:[],after:[{id:'tz-a',name:'Tape',counts:{}}],actionId:'tza',author:'a',at:'2026-01-01T09:00:00Z'}));
+ commit(tzDoc,planInventoryAction({doc:tzDoc,before:projectLocalCooking(tzDoc).inventory,after:[{id:'tz-a',name:'Tape',counts:{}},{id:'tz-b',name:'Tape',counts:{garage:1}}],actionId:'tzb',author:'a',at:'2026-01-01T12:00:00+02:00'}));
+ commit(tzDoc,planInventoryAction({doc:tzDoc,before:projectLocalCooking(tzDoc).inventory,after:[...projectLocalCooking(tzDoc).inventory,{id:'tz-c',name:'Tape',counts:{garage:2}}],actionId:'tzc',author:'a',at:'2026-01-01T11:00:00Z'}));
+ const tzItems=tzDoc.getMap('inventory-items');
+ commit(tzDoc,[
+  {version:1,kind:'inventory-item-merge',commandId:'tzm1',effectId:'tzm1',dependencyEffectIds:[tzItems.get('tz-b').effectId,tzItems.get('tz-a').effectId],data:{fromItemId:'tz-b',intoItemId:'tz-a',author:'a',at:'2026-01-01T13:00:00Z'}},
+  {version:1,kind:'inventory-item-merge',commandId:'tzm2',effectId:'tzm2',dependencyEffectIds:[tzItems.get('tz-c').effectId,tzItems.get('tz-a').effectId],data:{fromItemId:'tz-c',intoItemId:'tz-a',author:'a',at:'2026-01-01T13:01:00Z'}}
+ ]);
+ assert.equal(projectLocalCooking(tzDoc).inventory[0].counts.garage,2);
+
+ // S12: zoneless timestamps are rejected by inventory command validation.
+ for(const bad of [
+  {version:1,kind:'inventory-item-create',commandId:'z1',effectId:'z1',dependencyEffectIds:[],data:{itemId:'z',name:'Tape',author:'a',at:'2026-01-01T12:00:00'}},
+  {version:1,kind:'inventory-count',commandId:'z2',effectId:'z2',dependencyEffectIds:[],data:{itemId:'z',area:'garage',quantity:1,author:'a',at:'2026-01-01T12:00:00'}},
+  {version:1,kind:'inventory-item-merge',commandId:'z3',effectId:'z3',dependencyEffectIds:[],data:{fromItemId:'z',intoItemId:'y',author:'a',at:'2026-01-01T12:00:00'}}
+ ])assert.throws(()=>validate(bad),/MALFORMED_COMMAND/);
+
+ // S13: shared-draft reconstruction accepts concurrent reverse merges via isCausalEffect while still rejecting causal hijacks.
+ const recDoc=new LoroDoc();recDoc.setPeerId('93');
+ commit(recDoc,planInventoryAction({doc:recDoc,before:[],after:[{id:'ra',name:'Batteries',counts:{}}],actionId:'ra',author:'a',at}));
+ commit(recDoc,planInventoryAction({doc:recDoc,before:projectLocalCooking(recDoc).inventory,after:[{id:'ra',name:'Batteries',counts:{}},{id:'rb',name:'Batteries',counts:{}}],actionId:'rb',author:'b',at}));
+ commit(recDoc,planInventoryAction({doc:recDoc,before:projectLocalCooking(recDoc).inventory,after:[...projectLocalCooking(recDoc).inventory,{id:'rc',name:'Batteries',counts:{}}],actionId:'rc',author:'c',at}));
+ const recItems=recDoc.getMap('inventory-items');
+ const m1={version:1,kind:'inventory-item-merge',commandId:'m1',effectId:'m1',dependencyEffectIds:[recItems.get('rb').effectId,recItems.get('ra').effectId],data:{fromItemId:'rb',intoItemId:'ra',author:'a',at:later}};
+ const m2={version:1,kind:'inventory-item-merge',commandId:'m2',effectId:'m2',dependencyEffectIds:[recItems.get('ra').effectId,recItems.get('rb').effectId],data:{fromItemId:'ra',intoItemId:'rb',author:'b',at:later}};
+ const hijack={version:1,kind:'inventory-item-merge',commandId:'m3',effectId:'m3',dependencyEffectIds:[recItems.get('rb').effectId,recItems.get('rc').effectId,'m1'],data:{fromItemId:'rb',intoItemId:'rc',author:'c',at:later}};
+ commit(recDoc,[m1]);
+ // m1 is concurrent with m2 (not a causal ancestor of m2) -> allowed in shared draft reconstruction.
+ assert.doesNotThrow(()=>checkPreconditions(recDoc,m2,{importing:true,isCausalEffect:id=>id!=='m1'}));
+ // m1 IS a causal ancestor of hijack -> still rejected in shared draft reconstruction.
+ assert.throws(()=>checkPreconditions(recDoc,hijack,{importing:true,isCausalEffect:()=>true}),/CONFLICT/);
+});
+
+test('pilot-off purchase option buys ordinary checked groceries without touching checked inventory needs', () => {
+ let shopping=createShoppingList(emptyShoppingState(),{id:'list',cycleId:'c1',name:'Market',at});
+ shopping=appendShoppingItems(shopping,'list',[
+  {id:'inv-need',name:'Batteries',displayQuantity:'2',inventory:{itemId:'stock',area:'garage'},at},
+  {id:'pantry-item',name:'Carrots',at}
+ ]);
+ shopping=setShoppingItemChecked(setShoppingItemChecked(shopping,'inv-need','c1',true,later),'pantry-item','c1',true,later);
+ const result=applyShoppingPurchase(shopping,[],{id:'buy-ordinary',listId:'list',purchaseCycleId:'c1',purchasedAt:later},{},{includeInventory:false});
+ assert.equal(result.applied,true);
+ assert.deepEqual(result.pantry.map(item=>item.name),['Carrots']);
+ assert.equal(result.shopping.purchases[0].acquisitions,undefined);
+ assert.deepEqual(result.shopping.purchases[0].itemIds,['pantry-item']);
+ assert.equal(result.shopping.items.find(item=>item.id==='inv-need')?.purchasedCycleId,undefined);
+ assert.equal(result.shopping.items.find(item=>item.id==='inv-need')?.checked,true);
+});
