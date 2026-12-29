@@ -66,3 +66,47 @@ test('v4 seed rejects invalid values even with one insert per field', () => {
       {message:'INVALID_SEED'},label);
   }
 });
+
+test('S5: v4 seed verification rejects contradictory inventory counts, observations, and reused effect IDs', () => {
+  const source = new LoroDoc();
+  source.setPeerId('1');
+  apply(source, cmd('inventory-item-create', 'item-e', {itemId: 'bat', name: 'Batteries', author: 'a', at}));
+  apply(source, cmd('inventory-count', 'count-e', {itemId: 'bat', area: 'garage', quantity: 10, author: 'a', at: '2026-01-01T01:00:00.000Z'}, ['item-e']));
+  const options = {LoroDoc, schemaVersion: 4};
+  const seed = projectCurrentSeed({...options, source: source.export({mode: 'snapshot'}), seedId: 'inv-check', peerId: '999'});
+  verifyCurrentSeed({...options, seed, snapshot: seed.snapshot});
+  const projected = new LoroDoc();
+  projected.import(seed.snapshot);
+  const state = projected.toJSON();
+  const countKey = JSON.stringify(['bat', 'garage']);
+  const itemEffectId = state['inventory-items'].bat.effectId;
+  const countEffectId = state['inventory-counts'][countKey].effectId;
+
+  const forgedCases = [
+    ['mismatched count quantity 777 vs observation 10', s => { s['inventory-counts'][countKey].quantity = 777; }],
+    ['count pointing at item own effect ID', s => { s['inventory-counts'][countKey].effectId = itemEffectId; }],
+    ['counts with all observations deleted', s => { delete s['inventory-observations']; }],
+    ['observations with all counts deleted', s => { delete s['inventory-counts']; }],
+    ['count pointing at older observation instead of latest', s => {
+      const olderId = 'seed:inv-check:0099';
+      s['inventory-observations'][olderId] = {itemId: 'bat', area: 'garage', quantity: 4, at: '2026-01-01T00:30:00.000Z', effectId: olderId};
+      s['inventory-counts'][countKey] = {quantity: 4, effectId: olderId};
+      s['domain-effects'][olderId] = {version: 3, seedId: seed.seedId, commandId: 'seed-command:inv-check:0099', effectId: olderId};
+    }]
+  ];
+  for (const [label, mutate] of forgedCases) {
+    const changed = structuredClone(state);
+    mutate(changed);
+    const identities = label.includes('older observation')
+      ? [...seed.identities, {effectId: 'seed:inv-check:0099', commandId: 'seed-command:inv-check:0099'}]
+      : seed.identities;
+    const forged = new LoroDoc();
+    forged.setPeerId(seed.peerId);
+    for (const [name, fields] of Object.entries(changed)) {
+      for (const [key, value] of Object.entries(fields)) forged.getMap(name).set(key, value);
+    }
+    assert.throws(() => verifyCurrentSeed({...options, seed: {...seed, identities}, snapshot: forged.export({mode: 'snapshot'})}),
+      {message: 'INVALID_SEED'}, label);
+  }
+  assert.notEqual(itemEffectId, countEffectId);
+});

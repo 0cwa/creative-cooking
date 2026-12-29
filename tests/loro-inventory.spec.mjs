@@ -86,4 +86,19 @@ test('household inventory and recurring purchases survive an offline reopen', as
  await area('Garage').click();
  await expect(page.getByText('Counted 12')).toBeVisible();
  await expect(page.getByTestId('inventory-acquisition')).toContainText('2 purchased');
+
+ // Move 4 Batteries from Garage -> Pantry while offline and verify conserved counts survive reopen.
+ await page.getByRole('button', {name:'Move Batteries to Pantry'}).click();
+ await page.getByLabel('Inventory quantity').fill('4');
+ await page.getByRole('button', {name:'Move to Pantry',exact:true}).click();
+ await saved();
+ await expect(page.getByText('Counted 8')).toBeVisible();
+ await area('Pantry').click();
+ await expect(page.getByText('Counted 4')).toBeVisible();
+ await page.reload();
+ await saved();
+ await expect(page.getByText('Counted 4')).toBeVisible();
+ await area('Garage').click();
+ await expect(page.getByText('Counted 8')).toBeVisible();
+ await expect(page.getByTestId('inventory-acquisition')).toContainText('2 purchased');
 });

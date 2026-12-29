@@ -1,5 +1,5 @@
 import {isInventoryArea,parseInventoryQuantity} from '../../domain/inventory.mjs';
-import {inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,resolveCanonicalInventoryId} from './inventory.mjs';
+import {hasCausalInventoryTransfer,inventoryCountKey,inventoryCounts,inventoryItems,inventoryMerges,inventoryTransfers,isValidInventoryInstant,latestCausalInventoryEpoch,parseInstant,resolveCanonicalInventoryId} from './inventory.mjs';
 import {normalizeIngredientName} from '../../domain/ingredient-name.mjs';
 import {normalizedFrontiers} from '../authority/policy-baseline.mjs';
 import {isRecipeDocumentId} from './recipe-document.mjs';
@@ -29,7 +29,7 @@ const validAcquisition = (entry, itemIds) =>
   exact(entry,['shoppingItemId','itemId','area','quantity']) && itemIds.includes(entry.shoppingItemId) &&
   str(entry.itemId) && isInventoryArea(entry.area) && Number.isSafeInteger(entry.quantity) && entry.quantity>0;
 const date = v => str(v) && Number.isFinite(Date.parse(v));
-const isoInstant = v => str(v) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
+const isoInstant = v => str(v) && isValidInventoryInstant(v);
 const mutationFields={pantry:['name','preference','createdAt','updatedAt','removed'],recipe:['title','description','portions','ingredients','steps','stepIds','notes','createdAt','updatedAt','removed']};
 const jsonValue=v=>v===null || typeof v==='string' || typeof v==='boolean' || (typeof v==='number' && Number.isFinite(v)) || dense(v,jsonValue) || (v && typeof v==='object' && Object.getPrototypeOf(v)===Object.prototype && Object.values(v).every(jsonValue));
 const validMutation=m=>{if (!exact(m,['collection','id','field','value']) || !Object.hasOwn(mutationFields,m.collection) || !str(m.id) || !mutationFields[m.collection].includes(m.field) || !jsonValue(m.value)) return false; const {field,value}=m; if(field==='removed')return typeof value==='boolean';if(field==='createdAt'||field==='updatedAt')return date(value);if(field==='preference')return Number.isInteger(value)&&value>=1&&value<=5;if(field==='portions')return Number.isSafeInteger(value)&&value>0;if(['name','title'].includes(field))return str(value);if(field==='description')return typeof value==='string';if(field==='notes')return Array.isArray(value)&&value.every(x=>typeof x==='string');if(field==='ingredients'||field==='steps'||field==='stepIds')return Array.isArray(value);return false;};
@@ -109,6 +109,11 @@ export function validate(c) {
       if(!exact(d,['fromItemId','intoItemId','author','at'])||!str(d.fromItemId)||!str(d.intoItemId)||
          d.fromItemId===d.intoItemId||!str(d.author)||!isoInstant(d.at))fail();
       break;
+    case 'inventory-transfer':
+      if(!exact(d,['itemId','fromArea','toArea','quantity','author','at'])||!str(d.itemId)||
+         !isInventoryArea(d.fromArea)||!isInventoryArea(d.toArea)||d.fromArea===d.toArea||
+         !Number.isSafeInteger(d.quantity)||d.quantity<1||!str(d.author)||!isoInstant(d.at))fail();
+      break;
     case 'pantry-create':
       if (!exact(d,['itemId','name','preference','at','author']) || !str(d.itemId) || !str(d.name) || !Number.isInteger(d.preference) || d.preference<1 || d.preference>5 || !date(d.at) || !str(d.author)) fail();
       break;
@@ -182,6 +187,8 @@ function domainOperations(input) {
       return [{container:inventoryCounts,key:inventoryCountKey(d.itemId,d.area),value:{quantity:d.quantity,effectId:c.effectId}}];
     case 'inventory-item-merge':
       return [{container:inventoryMerges,key:d.fromItemId,value:{intoItemId:d.intoItemId,effectId:c.effectId}}];
+    case 'inventory-transfer':
+      return [{container:inventoryTransfers,key:c.effectId,value:{itemId:d.itemId,fromArea:d.fromArea,toArea:d.toArea,quantity:d.quantity,at:d.at,effectId:c.effectId}}];
     case 'pantry-create': return [{container:'pantry-index',key:d.itemId,value:c.effectId},...Object.entries({name:d.name,preference:d.preference,createdAt:d.at,updatedAt:d.at}).map(([key,value])=>({container:mapName('pantry',d.itemId),key,value}))];
     case 'pantry-field': return [{container:mapName('pantry',d.itemId),key:d.field,value:d.value},{container:fieldHead('pantry',d.itemId,d.field),key:'effect',value:c.effectId}];
     case 'chef-proposal-create': return [{container:proposalMapName(d.conversationId,d.proposalId),key:'proposal',value:{toolName:d.toolName,arguments:d.arguments,status:'pending',createdAt:d.createdAt,effectId:c.effectId}}];
@@ -265,12 +272,27 @@ export function checkPreconditions(doc, command, {importing=false,replaying=fals
          resolveCanonicalInventoryId(merges,items,d.intoItemId)!==d.intoItemId)throw Error('CONFLICT');
     }
   }
+  if(c.kind==='inventory-transfer'){
+    const items=doc.getMap(inventoryItems).toJSON(),allMerges=doc.getMap(inventoryMerges).toJSON();
+    const merges=isCausalEffect?Object.fromEntries(Object.entries(allMerges).filter(([,v])=>isCausalEffect(v?.effectId))):allMerges;
+    const item=items[d.itemId];
+    if(!item||!c.dependencyEffectIds.includes(item.effectId))throw Error('MISSING_DEPENDENCY');
+    if(!replaying){
+      if(resolveCanonicalInventoryId(merges,items,d.itemId)!==d.itemId)throw Error('CONFLICT');
+      if(parseInstant(d.at)<=latestCausalInventoryEpoch(doc.toJSON(),d.itemId,merges,isCausalEffect))throw Error('MALFORMED_COMMAND');
+    }
+  }
   if(c.kind==='inventory-count'||c.kind==='shopping-item-create'&&d.inventory){
     const item=doc.getMap(inventoryItems).get(d.inventory?.itemId??d.itemId);
     if(!item||!c.dependencyEffectIds.includes(item.effectId))throw Error('MISSING_DEPENDENCY');
     if(c.kind==='inventory-count'&&!replaying){
       const previous=doc.getMap(inventoryCounts).get(inventoryCountKey(d.itemId,d.area));
       if(previous&&!c.dependencyEffectIds.includes(previous.effectId))throw Error('MISSING_DEPENDENCY');
+      const state=doc.toJSON();
+      const allMerges=doc.getMap(inventoryMerges).toJSON();
+      const merges=isCausalEffect?Object.fromEntries(Object.entries(allMerges).filter(([,v])=>isCausalEffect(v?.effectId))):allMerges;
+      if((!importing||hasCausalInventoryTransfer(state,d.itemId,merges,isCausalEffect))&&
+         parseInstant(d.at)<=latestCausalInventoryEpoch(state,d.itemId,merges,isCausalEffect))throw Error('MALFORMED_COMMAND');
     }
     if(d.inventory&&normalizeIngredientName(item.name)!==d.name)throw Error('MALFORMED_COMMAND');
   }
