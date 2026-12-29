@@ -1,6 +1,6 @@
 import {validAdmissionPolicy} from '../authority/validator.mjs';
 
-export const defaultAdmissionPolicy = Object.freeze({kind:'allMinusOne', fixedCount:null});
+const defaultAdmissionPolicy = Object.freeze({kind:'allMinusOne', fixedCount:null});
 
 export function requireAdmissionPolicy(policy, adultCount) {
   if (!validAdmissionPolicy(policy, adultCount)) {

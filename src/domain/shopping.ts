@@ -391,7 +391,7 @@ export function startNewPurchaseCycle(
   };
 }
 
-export function pantryPreferenceKey(name: string): string {
+function pantryPreferenceKey(name: string): string {
   return normalizeIngredientName(name).toLocaleLowerCase();
 }
 

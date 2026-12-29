@@ -9,7 +9,7 @@ export type PersistenceInfo = {
   quota?: number;
 };
 
-export async function getPersistenceInfo(): Promise<PersistenceInfo> {
+async function getPersistenceInfo(): Promise<PersistenceInfo> {
   if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.storage) {
     return { supported: Platform.OS !== 'web', persistent: Platform.OS !== 'web' };
   }
@@ -24,7 +24,7 @@ export async function getPersistenceInfo(): Promise<PersistenceInfo> {
   };
 }
 
-export async function requestPersistentStorage(): Promise<PersistenceInfo> {
+async function requestPersistentStorage(): Promise<PersistenceInfo> {
   if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.storage?.persist) {
     return getPersistenceInfo();
   }

@@ -18,9 +18,9 @@ import type { ChefRunResult, ToolExecutor } from '../types';
 
 export const MAX_LOCAL_PANTRY_ITEMS = 40;
 export const MAX_LOCAL_HISTORY_MESSAGES = 8;
-export const MAX_LOCAL_HISTORY_CHARS = 3200;
-export const MAX_LOCAL_MASTER_PROMPT_CHARS = 500;
-export const MAX_LOCAL_MESSAGE_CHARS = 1200;
+const MAX_LOCAL_HISTORY_CHARS = 3200;
+const MAX_LOCAL_MASTER_PROMPT_CHARS = 500;
+const MAX_LOCAL_MESSAGE_CHARS = 1200;
 
 export type LocalChatMessage = {
   role: 'system' | 'user' | 'assistant';
@@ -83,7 +83,7 @@ function truncateText(text: string, maxChars: number): string {
   return `${trimmed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
-export function trimLocalConversationHistory(messages: ChatMessage[]): {
+function trimLocalConversationHistory(messages: ChatMessage[]): {
   messages: LocalChatMessage[];
   trimmedCount: number;
 } {
@@ -304,12 +304,12 @@ export function validateLocalChefTextAllergies(
   return { ok: deduped.length === 0, matches: deduped };
 }
 
-export function buildAllergyRevisionPrompt(matches: RecipeAllergyMatch[], allergies: string[]): string {
+function buildAllergyRevisionPrompt(matches: RecipeAllergyMatch[], allergies: string[]): string {
   const flagged = matches.map((match) => `"${match.matchedTerm}" (conflicts with ${match.allergy})`).join(', ');
   return `Your previous suggestion failed deterministic allergy validation because it referenced ${flagged}. Configured allergies: ${allergies.join(', ')}. Rewrite the meal idea completely so it contains NONE of those allergens or derivatives. Do not mention the blocked ingredients.`;
 }
 
-export function buildAllergyBlockedFallback(matches: RecipeAllergyMatch[], allergies: string[]): string {
+function buildAllergyBlockedFallback(matches: RecipeAllergyMatch[], allergies: string[]): string {
   const flagged = matches.map((match) => `${match.matchedTerm} (${match.allergy})`).join(', ');
   return `Local Chef’s suggestion was blocked by deterministic allergy checks because it referenced ${flagged}. Your allergies (${allergies.join(', ')}) are still protected — try asking for a simpler dish with specific safe pantry ingredients, or browse Recipes and review ingredients directly.`;
 }

@@ -35,7 +35,7 @@ const CLOUD_UNKNOWN: ModelCapabilities = {
   freeTier: 'unknown'
 };
 
-export const PROVIDER_REGISTRY: Record<ProviderId, ProviderMetadata> = {
+const PROVIDER_REGISTRY: Record<ProviderId, ProviderMetadata> = {
   openrouter: {
     id: 'openrouter',
     name: 'OpenRouter',
