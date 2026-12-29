@@ -497,10 +497,7 @@ export default function SettingsScreen() {
           <View style={styles.capabilityBox}>
             <Text style={styles.capabilityTitle}>Download once, then ask for ideas</Text>
             <Text style={styles.help}>Keep at least 1.5 GB of free browser storage for the download. Once it is ready, choose Use local Chef below.</Text>
-            <Text style={styles.warning}>Local Chef is experimental and gives text suggestions only. Add ingredients and save recipes yourself.</Text>
-            {app.settings.allergies.length > 0 && (
-              <Text style={styles.warning}>Local Chef is unavailable while allergies are set because it cannot reliably check its suggestions against them.</Text>
-            )}
+            <Text style={styles.warning}>Local Chef is experimental. Pantry and recipe actions always appear as proposals for your confirmation, and suggestions are checked against your allergy list before being shown.</Text>
           </View>
 
           {localCapability ? (
@@ -570,13 +567,13 @@ export default function SettingsScreen() {
                   accessibilityLabel="Use experimental local Chef"
                   accessibilityState={{
                     selected: app.settings.providerId === 'webllm',
-                    disabled: !localCapability.available || !localModelCached || localModelBusy || app.settings.allergies.length > 0
+                    disabled: !localCapability.available || !localModelCached || localModelBusy
                   }}
-                  disabled={!localCapability.available || !localModelCached || localModelBusy || app.settings.allergies.length > 0}
+                  disabled={!localCapability.available || !localModelCached || localModelBusy}
                   onPress={() => selectProvider('webllm')}
                   style={[
                     styles.primaryButton,
-                    (!localCapability.available || !localModelCached || localModelBusy || app.settings.allergies.length > 0) && styles.disabledButton
+                    (!localCapability.available || !localModelCached || localModelBusy) && styles.disabledButton
                   ]}
                 >
                   <Text style={styles.primaryButtonText}>

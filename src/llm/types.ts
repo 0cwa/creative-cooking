@@ -1,4 +1,4 @@
-import type { ChatMessage, ChefToolProposal, IngredientPreference, Recipe, UiQuestion } from '@/domain/types';
+import type { ChatMessage, ChefToolProposal, IngredientPreference, PersistedState, Recipe, UiQuestion } from '@/domain/types';
 
 export type ToolExecutor = {
   addPantry(names: string[], preference?: IngredientPreference): void;
@@ -27,6 +27,8 @@ export type LlmProvider = {
     systemPrompt: string;
     messages: ChatMessage[];
     tools?: ToolExecutor;
+    allergies?: string[];
+    localState?: PersistedState;
     signal?: AbortSignal;
     onTextDelta?: (delta: string) => void;
     onStatus?: (status: string) => void;

@@ -124,7 +124,7 @@ export default function ChefScreen() {
   const whisperNeedsSetup = dictationEngine === 'whisper' && whisperModelCached !== true;
   const privateNotes = app.settings.providerId !== 'webllm';
   const localChefSelected = app.settings.providerId === 'webllm';
-  const localChefUnavailable = localChefSelected && (localModelCached !== true || app.settings.allergies.length > 0);
+  const localChefUnavailable = localChefSelected && localModelCached !== true;
 
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -274,14 +274,6 @@ export default function ChefScreen() {
       const provider = providerForId(app.settings.providerId);
       const capabilities = modelCapabilities(app.settings.providerId, app.settings.model);
 
-      if (capabilities.location === 'local' && app.settings.allergies.length > 0) {
-        app.appendChatMessage(chatMessage(
-          'assistant',
-          'Experimental local Chef is disabled while allergies are configured. Browse recipe ideas and review their ingredients; local allergy validation is still being built.'
-        ));
-        return;
-      }
-
       const apiKey = activeProvider.credentialRequired
         ? await getProviderKey(app.settings.providerId)
         : '';
@@ -294,7 +286,8 @@ export default function ChefScreen() {
       }
 
       const compiledPrompt = buildChefSystemPrompt({ ...stateSnapshot, chatMessages: messages });
-      const systemPrompt = capabilities.toolCalling === false
+      const isLocal = capabilities.location === 'local';
+      const systemPrompt = capabilities.toolCalling === false && !isLocal
         ? `${compiledPrompt}\n\nMODEL CAPABILITY NOTE\nThis selected model does not support application tools. Do not claim to have changed Pantry or saved a recipe; explain what the user can do manually instead.`
         : compiledPrompt;
 
@@ -303,13 +296,16 @@ export default function ChefScreen() {
         model: app.settings.model,
         systemPrompt,
         messages,
+        allergies: app.settings.allergies,
+        localState: isLocal ? { ...stateSnapshot, chatMessages: messages } : undefined,
         signal: controller.signal,
         onTextDelta: (delta) => {
           streamingTextRef.current += delta;
           setStreamingText(streamingTextRef.current);
         },
         onStatus: setProviderStatus,
-        tools: capabilities.toolCalling === false ? undefined : {
+        tools: capabilities.toolCalling === false && !isLocal ? undefined : {
+          forceProposals: isLocal,
           addPantry: (names, preference: IngredientPreference = 3) => app.addPantryItems(names, preference),
           updatePantry: app.updatePantryByName,
           removePantry: app.removePantryByName,
@@ -493,13 +489,13 @@ export default function ChefScreen() {
             <View style={styles.modeCard}>
               <Text accessibilityRole="header" style={styles.modeTitle}>On-device Chef · experimental</Text>
               <Text accessibilityLiveRegion="polite" style={styles.modeText}>
-                {app.settings.allergies.length > 0
-                  ? 'Local Chef is disabled while allergies are configured because its allergy checks are not ready. Your allergy settings stay in place.'
-                  : localModelCached === null
-                    ? 'Checking whether your local model is downloaded…'
-                    : localModelCached
-                      ? 'Replies run on this device. This model gives text suggestions; add pantry items and save recipes yourself.'
-                      : 'The local model is not downloaded on this device. Open Local Chef settings to check compatibility and choose a download. Your draft stays here.'}
+                {localModelCached === null
+                  ? 'Checking whether your local model is downloaded…'
+                  : localModelCached
+                    ? app.settings.allergies.length > 0
+                      ? 'Replies run on this device, are checked against your allergies before showing, and only propose pantry or recipe changes for your approval.'
+                      : 'Replies run on this device. Any pantry or recipe changes appear as proposals for you to confirm.'
+                    : 'The local model is not downloaded on this device. Open Local Chef settings to check compatibility and choose a download. Your draft stays here.'}
               </Text>
               <View style={styles.modeActions}>
                 <Pressable accessibilityRole="button" onPress={() => router.push('/recipes')} style={styles.modePrimaryButton}>
