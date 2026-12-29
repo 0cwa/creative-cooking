@@ -1,5 +1,5 @@
 import {useAppTheme} from '@/theme/theme';
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, themeColor } from '@/theme/StyleSheet';
 import { FlashList } from '@shopify/flash-list';
@@ -17,6 +17,7 @@ import {
 import type { Recipe } from '@/domain/types';
 import { copyStarterRecipe, starterRecipes, type StarterRecipe } from '@/domain/starterRecipes';
 import type { RecipeHistoryEntry } from '@/loro/app/content-runtime-types';
+import { LoroWorkspaceValue } from '@/loro/app/WorkspaceStatus';
 import { useAppState } from '@/state/AppState';
 
 type RecipeDraft = Omit<Recipe, 'id' | 'createdAt' | 'updatedAt'>;
@@ -83,6 +84,7 @@ export default function RecipesScreen() {
     updateRecipe,
     deleteRecipe,
     canEditSharedContent,
+    canLinkRecipeShopping,
     readRecipeHistory,
     restoreRecipeEdit,
     beginWorkspaceTransition,
@@ -90,6 +92,8 @@ export default function RecipesScreen() {
     refreshSharedCooking,
     sharedCookingRefreshPending
   } = useAppState();
+  const workspace = useContext(LoroWorkspaceValue);
+  const canCreateRecipe = canEditSharedContent && workspace?.householdContent?.canCreateRecipe !== false;
   const [creating,setCreating]=useState(false);
   const [newTitle,setNewTitle]=useState('');
   const [newIngredients,setNewIngredients]=useState('');
@@ -124,7 +128,7 @@ export default function RecipesScreen() {
   };
 
   const saveStarter = async () => {
-    if (!starter || !canEditSharedContent || starterSaveInFlight.current) return;
+    if (!starter || !canCreateRecipe || starterSaveInFlight.current) return;
     if (pendingRecipeTitle !== null && pendingStarterId.current !== starter.id) return;
     starterSaveInFlight.current = true;
     setStarterSaving(true);
@@ -145,7 +149,7 @@ export default function RecipesScreen() {
   };
 
   const saveNewRecipe = async () => {
-    if (!canEditSharedContent) return;
+    if (!canCreateRecipe) return;
     let submission: RecipeDraft | undefined;
     if (pendingRecipeTitle===null) {
       const title = newTitle.trim();
@@ -328,7 +332,7 @@ export default function RecipesScreen() {
       <View style={styles.header}>
         <View><Text style={styles.eyebrow}>YOUR COOKBOOK</Text><Text style={styles.title}>Recipes</Text></View>
         <View style={styles.headerActions}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Add recipe" disabled={!canEditSharedContent} onPress={startCreating} style={styles.shoppingLink}><Text style={styles.shoppingLinkText}>Add recipe</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Add recipe" disabled={!canCreateRecipe} onPress={startCreating} style={styles.shoppingLink}><Text style={styles.shoppingLinkText}>Add recipe</Text></Pressable>
           <Pressable accessibilityRole="button" onPress={() => router.push('/shopping')} style={styles.shoppingLink}><Text style={styles.shoppingLinkText}>Shopping</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Open settings" onPress={() => router.push('/settings')} style={styles.settings}><SettingsGlyph /></Pressable>
         </View>
@@ -359,7 +363,7 @@ export default function RecipesScreen() {
             <Text style={styles.emptyEmoji}>📖</Text>
             <Text style={styles.emptyTitle}>Your cookbook starts here</Text>
             <Text style={styles.emptyText}>Try an idea below, or keep a recipe you already love. No account or AI connection needed.</Text>
-            <Pressable accessibilityRole="button" disabled={!canEditSharedContent} onPress={startCreating} style={[styles.emptyAction, !canEditSharedContent && styles.disabledAction]}><Text style={styles.shoppingLinkText}>Add your own recipe</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={!canCreateRecipe} onPress={startCreating} style={[styles.emptyAction, !canCreateRecipe && styles.disabledAction]}><Text style={styles.shoppingLinkText}>Add your own recipe</Text></Pressable>
           </View>
           {recipeIdeas}
         </>}
@@ -377,17 +381,17 @@ export default function RecipesScreen() {
           <Text style={styles.detailDescription}>{starter.recipe.description}</Text>
           <View style={styles.starterSaveCard}>
             <Text style={styles.line}>{starter.recipe.portions} portions. Previewing does not add anything to your kitchen.</Text>
-            {!canEditSharedContent && <Text style={styles.ideasText}>You can read this idea here. Saving a copy needs an editable kitchen.</Text>}
+            {!canCreateRecipe && <Text style={styles.ideasText}>Adding recipes is unavailable in this kitchen.</Text>}
             {pendingRecipeTitle !== null && pendingStarterId.current !== starter.id ? <>
               <Text style={styles.ideasText}>Finish saving {pendingRecipeTitle} before adding another recipe.</Text>
-              <Pressable accessibilityRole="button" disabled={!canEditSharedContent || starterSaving} onPress={() => { setStarter(null); startCreating(); }} style={styles.shoppingLink}><Text style={styles.shoppingLinkText}>Finish recipe save</Text></Pressable>
+              <Pressable accessibilityRole="button" disabled={!canCreateRecipe || starterSaving} onPress={() => { setStarter(null); startCreating(); }} style={styles.shoppingLink}><Text style={styles.shoppingLinkText}>Finish recipe save</Text></Pressable>
             </> : <Pressable
               accessibilityRole="button"
               accessibilityLabel={pendingRecipeTitle === null ? 'Save a copy of this recipe' : 'Retry saving this recipe'}
-              accessibilityState={{ disabled: !canEditSharedContent || starterSaving, busy: starterSaving }}
-              disabled={!canEditSharedContent || starterSaving}
+              accessibilityState={{ disabled: !canCreateRecipe || starterSaving, busy: starterSaving }}
+              disabled={!canCreateRecipe || starterSaving}
               onPress={() => void saveStarter()}
-              style={[styles.primaryAction, (!canEditSharedContent || starterSaving) && styles.disabledAction]}
+              style={[styles.primaryAction, (!canCreateRecipe || starterSaving) && styles.disabledAction]}
             ><Text style={styles.primaryActionText}>{starterSaving ? 'Saving…' : pendingRecipeTitle === null ? 'Save a copy' : 'Retry save'}</Text></Pressable>}
             {starterError && <Text accessibilityRole="alert" style={styles.delete}>{starterError}</Text>}
           </View>
@@ -567,14 +571,22 @@ export default function RecipesScreen() {
                 {!!shoppingRows.length && (
                   <View style={styles.shoppingSection}>
                     <Text style={styles.sectionTitle}>Need to shop?</Text>
-                    <Text style={styles.shoppingHelp}>Ingredients marked to buy or missing from Pantry can be added to a shopping list.</Text>
+                    <Text style={styles.shoppingHelp}>
+                      {canLinkRecipeShopping
+                        ? 'Ingredients marked to buy or missing from Pantry can be added to a shopping list.'
+                        : canEditSharedContent
+                          ? 'Adding ingredients from recipes is unavailable in this kitchen. You can add items manually.'
+                          : 'Editing shopping lists is unavailable in this kitchen right now.'}
+                    </Text>
                     <Pressable
                       accessibilityRole="button"
+                      accessibilityState={{ disabled: !canLinkRecipeShopping }}
+                      disabled={!canLinkRecipeShopping}
                       onPress={() => {
                         closeRecipe();
                         router.push(`/shopping?recipeId=${encodeURIComponent(selected.id)}`);
                       }}
-                      style={styles.primaryAction}
+                      style={[styles.primaryAction, !canLinkRecipeShopping && styles.disabledAction]}
                     >
                       <Text style={styles.primaryActionText}>Add ingredients to shopping list ({shoppingRows.length})</Text>
                     </Pressable>
