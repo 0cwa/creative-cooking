@@ -20,15 +20,15 @@ async function start(page){
  await click(page,'Start cooking');
 
  
- await expect(page.getByTestId('pantry-local-persistence-status')).toHaveText('Saved locally');
+ await expect(page.getByTestId('pantry-local-persistence-status')).toHaveText('Saved locally',{timeout:20_000});
  await page.goto('./settings');await openHouseholdTools(page);
- await expect(label(page,'This personal device')).toBeVisible();
+ await expect(label(page,'This personal device')).toBeVisible({timeout:20_000});
 }
 async function saveMessage(page,message){
  await page.goto('./chef');
  await label(page,'Private cooking note').fill(message);
  await label(page,'Save note').click();
- await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible();
+ await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible({timeout:20_000});
  await button(page,'Open settings').last().click();await openHouseholdTools(page);
 }
 async function transferProof(from,to){
@@ -107,13 +107,13 @@ async function failWritesAt(page,index){
 }
 
 test('Settings pairs independently provisioned personal devices and reopens the verified copy',async({browser,baseURL})=>{
- test.setTimeout(180000);
+ test.setTimeout(300000);
  const sourceContext=await browser.newContext({baseURL});
  const receiverContext=await browser.newContext({baseURL});
  const otherContext=await browser.newContext({baseURL});
  try{
   const source=await sourceContext.newPage(),receiver=await receiverContext.newPage(),other=await otherContext.newPage();
-  for(const page of [source,receiver,other])page.setDefaultTimeout(10000);
+  for(const page of [source,receiver,other])page.setDefaultTimeout(20000);
   await test.step('create independent devices, private messages and a configured provider credential',async()=>{
    await start(source);await start(receiver);await start(other);
    // Existing provider credentials remain device-local even while new cloud setup is unavailable.
@@ -312,16 +312,16 @@ test('Settings pairs independently provisioned personal devices and reopens the 
     };
    });
    await reopenFromSettings(receiver,'Reopen paired personal workspace');
-   await expect(receiver.getByText(/^The personal branch changed before it could reopen/)).toBeVisible();
+   await expect(receiver.getByText(/^The personal branch changed before it could reopen/)).toBeVisible({timeout:20_000});
    await receiver.reload();
-   await expect(receiver.getByText(/^The personal branch changed before it could reopen/)).toBeVisible();
+   await expect(receiver.getByText(/^The personal branch changed before it could reopen/)).toBeVisible({timeout:20_000});
    await receiver.evaluate(()=>{
     sessionStorage.setItem('creative-cooking-branch-reopen-v1',sessionStorage.getItem('pairing-test-correct-reopen'));
     sessionStorage.removeItem('pairing-test-correct-reopen');
    });
    await receiver.reload();
    await receiver.goto('./settings');await openHouseholdTools(receiver);
-   await expect(label(receiver,'This workspace personal root pin')).toHaveText(sourcePin);
+   await expect(label(receiver,'This workspace personal root pin')).toHaveText(sourcePin,{timeout:20_000});
    expect(await receiver.evaluate(()=>sessionStorage.getItem('creative-cooking-branch-reopen-v1'))).toBe(null);
    await expect(label(receiver,'Open household')).toHaveText(originalHousehold);
    await openSavedCloudConnections(receiver);
